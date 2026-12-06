@@ -58,6 +58,38 @@ public class StarClosetManualController {
         }
     }
 
+    public record PhotoPreview(int sourceWidth, int sourceHeight, String mediaType, String imageBase64) {}
+
+    /** Server-decoded preview shares exactly the same pixel orientation as extraction. */
+    @PostMapping(path = "/photo-preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public PhotoPreview photoPreview(@RequestPart("image") MultipartFile image) {
+        if (!slots.tryAcquire())
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Image processing busy");
+        try {
+            BufferedImage source = decodeImage(image);
+            try {
+                double scale = Math.min(1.0, 1400.0 / Math.max(source.getWidth(), source.getHeight()));
+                int width = Math.max(1, (int)Math.round(source.getWidth() * scale));
+                int height = Math.max(1, (int)Math.round(source.getHeight() * scale));
+                BufferedImage preview = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+                Graphics2D graphics = preview.createGraphics();
+                try {
+                    graphics.setColor(java.awt.Color.WHITE);
+                    graphics.fillRect(0, 0, width, height);
+                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    graphics.drawImage(source, 0, 0, width, height, null);
+                } finally { graphics.dispose(); }
+                try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+                    if (!ImageIO.write(preview, "jpeg", buffer)) throw new IOException("JPEG encoder unavailable");
+                    return new PhotoPreview(source.getWidth(),source.getHeight(),"image/jpeg",
+                        Base64.getEncoder().encodeToString(buffer.toByteArray()));
+                } catch (IOException ex) {
+                    throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,"Could not create photo preview");
+                } finally { preview.flush(); }
+            } finally { source.flush(); }
+        } finally { slots.release(); }
+    }
+
     @PostMapping(path = "/affiliate/preview", consumes = MediaType.APPLICATION_JSON_VALUE)
     public LinkResponse previewAffiliateLink(@Valid @RequestBody LinkRequest request) {
         return affiliateProvider.createPreview(request);
@@ -78,7 +110,7 @@ public class StarClosetManualController {
     ) {}
 
     // Pixel coordinates in the decoded original image, top-left origin.
-    // The UI must normalize EXIF orientation before upload and coordinate selection.
+    // Select coordinates using the server-generated photo-preview (decoded pixel orientation).
     public record CropRegion(@Min(0) int x, @Min(0) int y,
         @Min(1) int width, @Min(1) int height) {}
 
