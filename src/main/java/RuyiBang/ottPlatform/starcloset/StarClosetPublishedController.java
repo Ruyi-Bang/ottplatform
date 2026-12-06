@@ -42,37 +42,11 @@ public class StarClosetPublishedController {
         String itemName, String brand, String color, String description, int imageWidth,
         int imageHeight, String imagePath, String thumbnailPath) {}
 
-    private boolean exists(String table) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass(?) IS NOT NULL",Boolean.class,table));
-    }
-
-    private void ensurePublicationSchema() {
-        // Called only from the administrator publication transaction. The lock serializes
-        // additive DDL across instances; the public GET routes never modify the database.
-        jdbc.execute("SELECT pg_advisory_xact_lock(841905723)");
-        if(!exists("starcloset_item_draft") || !exists("starcloset_event_draft"))
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Create a catalog draft first");
-        jdbc.execute("""
-            CREATE TABLE IF NOT EXISTS starcloset_published_item (
-              id uuid PRIMARY KEY REFERENCES starcloset_item_draft(id) ON DELETE CASCADE,
-              event_id uuid NOT NULL REFERENCES starcloset_event_draft(id) ON DELETE CASCADE,
-              celebrity varchar(150) NOT NULL, event_name varchar(200) NOT NULL,
-              event_date date NOT NULL, source_url varchar(2048) NOT NULL,
-              photo_credit varchar(300) NOT NULL, category varchar(30) NOT NULL,
-              item_name varchar(150) NOT NULL, brand varchar(100), color varchar(100),
-              description varchar(1000) NOT NULL, image_width integer NOT NULL,
-              image_height integer NOT NULL, published_at timestamptz NOT NULL DEFAULT now()
-            )
-            """);
-        jdbc.execute("CREATE INDEX IF NOT EXISTS starcloset_public_order_idx ON starcloset_published_item(published_at DESC,id DESC)");
-    }
-
     @PutMapping("/api/starcloset/manual/drafts/items/{itemId}/publish")
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     @SecurityRequirement(name="bearerAuth")
     public PublishedItem publish(@PathVariable UUID itemId,@Valid @RequestBody PublishRequest request) {
         return transaction.execute(status -> {
-            ensurePublicationSchema();
             int changed=jdbc.update("""
                 INSERT INTO starcloset_published_item(id,event_id,celebrity,event_name,event_date,
                   source_url,photo_credit,category,item_name,brand,color,description,image_width,image_height)
@@ -95,8 +69,7 @@ public class StarClosetPublishedController {
     @SecurityRequirement(name="bearerAuth")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void unpublish(@PathVariable UUID itemId) {
-        if(exists("starcloset_published_item"))
-            jdbc.update("DELETE FROM starcloset_published_item WHERE id=?",itemId);
+        jdbc.update("DELETE FROM starcloset_published_item WHERE id=?",itemId);
     }
 
     @GetMapping("/public/starcloset/catalog")
@@ -107,7 +80,6 @@ public class StarClosetPublishedController {
             @RequestParam(required=false) @Size(max=150) String q) {
         if(page<0 || page>10000 || size<1 || size>50 || (q!=null && q.length()>150))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid catalog filter or pagination");
-        if(!exists("starcloset_published_item")) return List.of();
         String term=q==null?"":q.strip().toLowerCase(java.util.Locale.ROOT);
         String cat=category==null?"":category.name();
         return jdbc.query("""
@@ -121,7 +93,6 @@ public class StarClosetPublishedController {
     @GetMapping("/public/starcloset/catalog/{itemId}")
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
     public PublishedItem item(@PathVariable UUID itemId) {
-        if(!exists("starcloset_published_item")) throw notFound();
         return load(itemId);
     }
 
@@ -140,7 +111,6 @@ public class StarClosetPublishedController {
     }
 
     private ResponseEntity<byte[]> picture(UUID id,boolean small) {
-        if(!exists("starcloset_published_item")) throw notFound();
         String sql=small?
             "SELECT i.thumbnail_bytes FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?":
             "SELECT i.image_bytes FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?";
