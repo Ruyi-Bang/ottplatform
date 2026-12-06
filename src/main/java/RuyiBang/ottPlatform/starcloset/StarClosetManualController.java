@@ -12,6 +12,9 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.imageio.ImageIO;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import javax.imageio.stream.ImageInputStream;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -39,6 +42,9 @@ import java.util.concurrent.Semaphore;
 @SecurityRequirement(name = "bearerAuth")
 @Tag(name = "StarCloset manual catalog", description = "Manual event and apparel photo editor; no AI")
 public class StarClosetManualController {
+    static final int CROP_MAX_BYTES = 160 * 1024;
+    static final int THUMBNAIL_MAX_BYTES = 24 * 1024;
+    static final int PREVIEW_MAX_BYTES = 300 * 1024;
     private final Semaphore slots = new Semaphore(2);
     private final AffiliateLinkProvider affiliateProvider = new AffiliatePreviewService();
 
@@ -52,7 +58,7 @@ public class StarClosetManualController {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Image processing busy");
         try {
             BufferedImage source = decodeImage(image);
-            return cropItems(request, source);
+            try { return cropItems(request, source); } finally { source.flush(); }
         } finally {
             slots.release();
         }
@@ -68,24 +74,9 @@ public class StarClosetManualController {
         try {
             BufferedImage source = decodeImage(image);
             try {
-                double scale = Math.min(1.0, 1400.0 / Math.max(source.getWidth(), source.getHeight()));
-                int width = Math.max(1, (int)Math.round(source.getWidth() * scale));
-                int height = Math.max(1, (int)Math.round(source.getHeight() * scale));
-                BufferedImage preview = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-                Graphics2D graphics = preview.createGraphics();
-                try {
-                    graphics.setColor(java.awt.Color.WHITE);
-                    graphics.fillRect(0, 0, width, height);
-                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                    graphics.drawImage(source, 0, 0, width, height, null);
-                } finally { graphics.dispose(); }
-                try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
-                    if (!ImageIO.write(preview, "jpeg", buffer)) throw new IOException("JPEG encoder unavailable");
-                    return new PhotoPreview(source.getWidth(),source.getHeight(),"image/jpeg",
-                        Base64.getEncoder().encodeToString(buffer.toByteArray()));
-                } catch (IOException ex) {
-                    throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,"Could not create photo preview");
-                } finally { preview.flush(); }
+                EncodedJpeg preview = compressJpeg(source, 1400, PREVIEW_MAX_BYTES);
+                return new PhotoPreview(source.getWidth(), source.getHeight(), "image/jpeg",
+                    Base64.getEncoder().encodeToString(preview.bytes()));
             } finally { source.flush(); }
         } finally { slots.release(); }
     }
@@ -151,32 +142,67 @@ public class StarClosetManualController {
                 (long) region.y() + region.height() > source.getHeight())
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Crop region lies outside the original image");
             BufferedImage selected = source.getSubimage(region.x(), region.y(), region.width(), region.height());
-            double scale = Math.min(1.0, 1024.0 / Math.max(region.width(), region.height()));
-            int width = Math.max(1, (int) Math.round(region.width() * scale));
-            int height = Math.max(1, (int) Math.round(region.height() * scale));
-            BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-            Graphics2D graphics = output.createGraphics();
-            try {
-                graphics.setColor(java.awt.Color.WHITE);
-                graphics.fillRect(0, 0, width, height);
-                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                graphics.drawImage(selected, 0, 0, width, height, null);
-            } finally { graphics.dispose(); }
-            try (ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
-                if (!ImageIO.write(output, "jpeg", bytes)) throw new IOException("JPEG encoder unavailable");
-                totalBytes += bytes.size();
-                if (totalBytes > 4L * 1024 * 1024)
-                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Combined cropped images exceed 4 MB");
-                results.add(new CroppedItem(item.category(), item.itemName(), item.brand(), item.color(),
-                    item.notes(), region, width, height, "image/jpeg",
-                    Base64.getEncoder().encodeToString(bytes.toByteArray()), "DRAFT"));
-            } catch (IOException ex) {
-                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Could not encode cropped photo");
-            } finally { output.flush(); }
+            EncodedJpeg output = compressJpeg(selected, 1024, CROP_MAX_BYTES);
+            totalBytes += output.bytes().length;
+            if (totalBytes > 4L * 1024 * 1024)
+                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Combined cropped images exceed 4 MB");
+            results.add(new CroppedItem(item.category(), item.itemName(), item.brand(), item.color(),
+                item.notes(), region, output.width(), output.height(), "image/jpeg",
+                Base64.getEncoder().encodeToString(output.bytes()), "DRAFT"));
         }
         return new ExtractResponse(request.celebrity(), request.event(), request.eventDate(), request.sourceUrl(),
             request.photoCredit(), request.mediaRights(), source.getWidth(), source.getHeight(),
             List.copyOf(results), "DRAFT");
+    }
+
+    record EncodedJpeg(byte[] bytes, int width, int height) {}
+
+    /** Limit actual encoded bytes, not just dimensions. Never upscale or return an oversized JPEG. */
+    static EncodedJpeg compressJpeg(BufferedImage source, int maxDimension, int maxBytes) {
+        double scale = Math.min(1.0, (double) maxDimension / Math.max(source.getWidth(), source.getHeight()));
+        int width = Math.max(1, (int) Math.round(source.getWidth() * scale));
+        int height = Math.max(1, (int) Math.round(source.getHeight() * scale));
+        final float[] qualities = {0.90f, 0.82f, 0.74f, 0.65f, 0.55f, 0.45f};
+        try {
+            for (int pass = 0; pass < 12; pass++) {
+                BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+                Graphics2D graphics = output.createGraphics();
+                try {
+                    graphics.setColor(java.awt.Color.WHITE);
+                    graphics.fillRect(0, 0, width, height);
+                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                    graphics.drawImage(source, 0, 0, width, height, null);
+                } finally { graphics.dispose(); }
+                try {
+                    for (float quality : qualities) {
+                        byte[] bytes = encodeJpeg(output, quality);
+                        if (bytes.length <= maxBytes) return new EncodedJpeg(bytes, width, height);
+                    }
+                } finally { output.flush(); }
+                if (width == 1 && height == 1) break;
+                width = Math.max(1, (int) Math.floor(width * 0.75));
+                height = Math.max(1, (int) Math.floor(height * 0.75));
+            }
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Could not encode JPEG");
+        }
+        throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Could not compress image within the required byte limit");
+    }
+
+    private static byte[] encodeJpeg(BufferedImage source, float quality) throws IOException {
+        var writers = ImageIO.getImageWritersByFormatName("jpeg");
+        if (!writers.hasNext()) throw new IOException("JPEG encoder unavailable");
+        var writer = writers.next();
+        try (ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+             MemoryCacheImageOutputStream stream = new MemoryCacheImageOutputStream(buffer)) {
+            writer.setOutput(stream);
+            ImageWriteParam params = writer.getDefaultWriteParam();
+            params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            params.setCompressionQuality(quality);
+            writer.write(null, new IIOImage(source, null, null), params);
+            stream.flush();
+            return buffer.toByteArray();
+        } finally { writer.dispose(); }
     }
 
     static BufferedImage decodeImage(MultipartFile image) {
