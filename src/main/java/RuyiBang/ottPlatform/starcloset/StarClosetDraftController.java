@@ -142,22 +142,37 @@ public class StarClosetDraftController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void editEvent(@PathVariable UUID eventId,@Valid @RequestBody EventEdit request) {
         String url=validateHttps(request.sourceUrl()).toASCIIString();
-        // Published snapshots are intentionally unchanged until explicitly republished.
-        changed(jdbc.update("""
-            UPDATE starcloset_event_draft SET celebrity=?,event_name=?,event_date=?,
-              source_url=?,photo_credit=?,media_rights=? WHERE id=?
-            """,request.celebrity().strip(),request.event().strip(),request.eventDate(),
-            url,request.photoCredit().strip(),request.mediaRights().strip(),eventId));
+        transaction.executeWithoutResult(status -> {
+            changed(jdbc.update("""
+                UPDATE starcloset_event_draft SET celebrity=?,event_name=?,event_date=?,
+                  source_url=?,photo_credit=?,media_rights=? WHERE id=?
+                """,request.celebrity().strip(),request.event().strip(),request.eventDate(),
+                url,request.photoCredit().strip(),request.mediaRights().strip(),eventId));
+            // Refresh existing published rows only; never publish an unpublished draft.
+            jdbc.update("""
+                UPDATE starcloset_published_item p SET celebrity=e.celebrity,event_name=e.event_name,
+                  event_date=e.event_date,source_url=e.source_url,photo_credit=e.photo_credit
+                FROM starcloset_event_draft e WHERE p.event_id=e.id AND e.id=?
+                """,eventId);
+        });
     }
 
     @PatchMapping("/items/{itemId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void edit(@PathVariable UUID itemId,@Valid @RequestBody ItemEdit request) {
-        // Changing the item clears its previous product match.
-        changed(jdbc.update("""
-            UPDATE starcloset_item_draft SET category=?,item_name=?,brand=?,color=?,notes=?,
-              retailer_url=NULL,match_type=NULL,match_evidence=NULL WHERE id=?
-            """,request.category().name(),request.itemName(),request.brand(),request.color(),request.notes(),itemId));
+        transaction.executeWithoutResult(status -> {
+            // Changing the item clears its previous private product match.
+            changed(jdbc.update("""
+                UPDATE starcloset_item_draft SET category=?,item_name=?,brand=?,color=?,notes=?,
+                  retailer_url=NULL,match_type=NULL,match_evidence=NULL WHERE id=?
+                """,request.category().name(),request.itemName().strip(),request.brand(),request.color(),request.notes(),itemId));
+            // Keep public metadata synchronized without changing visibility or description.
+            jdbc.update("""
+                UPDATE starcloset_published_item p SET category=i.category,item_name=i.item_name,
+                  brand=i.brand,color=i.color
+                FROM starcloset_item_draft i WHERE p.id=i.id AND i.id=?
+                """,itemId);
+        });
     }
 
     @PutMapping("/items/{itemId}/product-match")
