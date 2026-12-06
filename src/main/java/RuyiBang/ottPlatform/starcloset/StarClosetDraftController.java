@@ -129,6 +129,27 @@ public class StarClosetDraftController {
         return new DraftDetail(events.getFirst(),items,"DRAFT");
     }
 
+    public record EventEdit(
+        @NotBlank @Size(max=150) String celebrity,
+        @NotBlank @Size(max=200) String event,
+        @NotNull @PastOrPresent LocalDate eventDate,
+        @NotBlank @Size(max=2048) String sourceUrl,
+        @NotBlank @Size(max=300) String photoCredit,
+        @NotBlank @Size(max=1000) String mediaRights,
+        @AssertTrue boolean mediaPermissionConfirmed) {}
+
+    @PatchMapping("/{eventId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void editEvent(@PathVariable UUID eventId,@Valid @RequestBody EventEdit request) {
+        String url=validateHttps(request.sourceUrl()).toASCIIString();
+        // Published snapshots are intentionally unchanged until explicitly republished.
+        changed(jdbc.update("""
+            UPDATE starcloset_event_draft SET celebrity=?,event_name=?,event_date=?,
+              source_url=?,photo_credit=?,media_rights=? WHERE id=?
+            """,request.celebrity().strip(),request.event().strip(),request.eventDate(),
+            url,request.photoCredit().strip(),request.mediaRights().strip(),eventId));
+    }
+
     @PatchMapping("/items/{itemId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void edit(@PathVariable UUID itemId,@Valid @RequestBody ItemEdit request) {
