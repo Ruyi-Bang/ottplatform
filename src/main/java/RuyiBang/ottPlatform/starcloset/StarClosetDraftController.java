@@ -94,15 +94,37 @@ public class StarClosetDraftController {
         } finally { slots.release(); }
     }
 
+    public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount) {}
+
+    @GetMapping("/celebrities")
+    public List<CelebrityGroup> celebrities(@RequestParam(defaultValue="0") int page,
+            @RequestParam(defaultValue="20") int size,
+            @RequestParam(defaultValue="") @Size(max=150) String q) {
+        if (page<0 || page>10000 || size<1 || size>50 || q.length()>150)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination or filter");
+        return jdbc.query("""
+            SELECT lower(btrim(e.celebrity)) AS celebrity_key,min(btrim(e.celebrity)) AS celebrity,
+              count(DISTINCT e.id) AS event_count,count(i.id) AS item_count
+            FROM starcloset_event_draft e LEFT JOIN starcloset_item_draft i ON i.event_id=e.id
+            WHERE strpos(lower(btrim(e.celebrity)),lower(btrim(?)))>0
+            GROUP BY lower(btrim(e.celebrity)) ORDER BY celebrity_key
+            LIMIT ? OFFSET ?
+            """,(rs,n)->new CelebrityGroup(rs.getString("celebrity_key"),rs.getString("celebrity"),
+                rs.getLong("event_count"),rs.getLong("item_count")),q,size,(long)page*size);
+    }
+
     @GetMapping
     public List<DraftSummary> list(@RequestParam(defaultValue="0") int page,
-            @RequestParam(defaultValue="20") int size) {
-        if (page<0 || page>10000 || size<1 || size>50)
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination");
+            @RequestParam(defaultValue="20") int size,
+            @RequestParam(defaultValue="") @Size(max=150) String celebrity) {
+        if (page<0 || page>10000 || size<1 || size>50 || celebrity.length()>150)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination or filter");
         return jdbc.query("""
             SELECT e.*, (SELECT count(*) FROM starcloset_item_draft i WHERE i.event_id=e.id) AS item_count
-            FROM starcloset_event_draft e ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?
-            """, (rs,n)->summary(rs),size,(long)page*size);
+            FROM starcloset_event_draft e
+            WHERE (?='' OR lower(btrim(e.celebrity))=lower(btrim(?)))
+            ORDER BY event_date DESC,created_at DESC,id DESC LIMIT ? OFFSET ?
+            """, (rs,n)->summary(rs),celebrity,celebrity,size,(long)page*size);
     }
 
     @GetMapping("/{eventId}")
