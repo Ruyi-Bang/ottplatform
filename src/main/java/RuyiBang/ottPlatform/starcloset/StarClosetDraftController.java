@@ -26,7 +26,7 @@ import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 
 /**
  * PostgreSQL-backed pilot catalog. Stores reviewed photo crops, not original uploads.
- * All routes are private to administrators. Public publishing is a separate future step.
+ * All routes are private to administrators. The PostgreSQL schema is provisioned externally.
  */
 @RestController
 @RequestMapping("/api/starcloset/manual/drafts")
@@ -37,40 +37,10 @@ public class StarClosetDraftController {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final Semaphore slots = new Semaphore(1);
-    private volatile boolean schemaReady;
 
     public StarClosetDraftController(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(manager);
-    }
-
-    // Additive PostgreSQL schema, initialized on first authorized use, never during OTT startup.
-    private synchronized void ensureSchema() {
-        if (schemaReady) return;
-        transaction.executeWithoutResult(status -> {
-            jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS starcloset_event_draft (
-                  id uuid PRIMARY KEY, celebrity varchar(150) NOT NULL, event_name varchar(200) NOT NULL,
-                  event_date date NOT NULL, source_url varchar(2048) NOT NULL,
-                  photo_credit varchar(300) NOT NULL, media_rights varchar(1000) NOT NULL,
-                  created_at timestamptz NOT NULL DEFAULT now()
-                )
-                """);
-            jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS starcloset_item_draft (
-                  id uuid PRIMARY KEY, event_id uuid NOT NULL REFERENCES starcloset_event_draft(id) ON DELETE CASCADE,
-                  category varchar(30) NOT NULL, item_name varchar(150) NOT NULL,
-                  brand varchar(100), color varchar(100), notes varchar(500),
-                  crop_x integer NOT NULL, crop_y integer NOT NULL, crop_width integer NOT NULL, crop_height integer NOT NULL,
-                  image_width integer NOT NULL, image_height integer NOT NULL,
-                  image_bytes bytea NOT NULL, thumbnail_bytes bytea NOT NULL,
-                  retailer_url varchar(2048), match_type varchar(10), match_evidence varchar(1000),
-                  created_at timestamptz NOT NULL DEFAULT now()
-                )
-                """);
-            jdbc.execute("CREATE INDEX IF NOT EXISTS starcloset_draft_event_idx ON starcloset_item_draft(event_id)");
-        });
-        schemaReady = true;
     }
 
     public record DraftSummary(UUID id, String celebrity, String event, LocalDate eventDate,
@@ -103,7 +73,6 @@ public class StarClosetDraftController {
                 pictures.add(bytes);
                 thumbs.add(thumbnail(bytes));
             }
-            ensureSchema();
             UUID eventId = UUID.randomUUID();
             transaction.executeWithoutResult(status -> {
                 jdbc.update("""
@@ -129,7 +98,6 @@ public class StarClosetDraftController {
     @GetMapping
     public List<DraftSummary> list(@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size) {
-        ensureSchema();
         if (page<0 || page>10000 || size<1 || size>50)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination");
         return jdbc.query("""
@@ -140,7 +108,6 @@ public class StarClosetDraftController {
 
     @GetMapping("/{eventId}")
     public DraftDetail detail(@PathVariable UUID eventId) {
-        ensureSchema();
         var events=jdbc.query("""
             SELECT e.*, (SELECT count(*) FROM starcloset_item_draft i WHERE i.event_id=e.id) AS item_count
             FROM starcloset_event_draft e WHERE id=?
@@ -166,7 +133,6 @@ public class StarClosetDraftController {
     @PatchMapping("/items/{itemId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void edit(@PathVariable UUID itemId,@Valid @RequestBody ItemEdit request) {
-        ensureSchema();
         // Changing the item clears its previous product match.
         changed(jdbc.update("""
             UPDATE starcloset_item_draft SET category=?,item_name=?,brand=?,color=?,notes=?,
@@ -177,7 +143,6 @@ public class StarClosetDraftController {
     @PutMapping("/items/{itemId}/product-match")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void match(@PathVariable UUID itemId,@Valid @RequestBody ProductMatch request) {
-        ensureSchema();
         String url=validateHttps(request.retailerUrl()).toASCIIString();
         changed(jdbc.update("""
             UPDATE starcloset_item_draft SET retailer_url=?,match_type=?,match_evidence=? WHERE id=?
@@ -191,7 +156,6 @@ public class StarClosetDraftController {
     public ResponseEntity<byte[]> thumbnail(@PathVariable UUID itemId) { return picture(itemId,true); }
 
     private ResponseEntity<byte[]> picture(UUID id,boolean thumbnail) {
-        ensureSchema();
         // Fixed column selection, not user-controlled SQL.
         String sql=thumbnail?"SELECT thumbnail_bytes FROM starcloset_item_draft WHERE id=?":
             "SELECT image_bytes FROM starcloset_item_draft WHERE id=?";
@@ -204,13 +168,13 @@ public class StarClosetDraftController {
     @DeleteMapping("/items/{itemId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteItem(@PathVariable UUID itemId) {
-        ensureSchema(); changed(jdbc.update("DELETE FROM starcloset_item_draft WHERE id=?",itemId));
+        changed(jdbc.update("DELETE FROM starcloset_item_draft WHERE id=?",itemId));
     }
 
     @DeleteMapping("/{eventId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteEvent(@PathVariable UUID eventId) {
-        ensureSchema(); changed(jdbc.update("DELETE FROM starcloset_event_draft WHERE id=?",eventId));
+        changed(jdbc.update("DELETE FROM starcloset_event_draft WHERE id=?",eventId));
     }
 
     private static void changed(int count) { if(count==0) throw notFound(); }
