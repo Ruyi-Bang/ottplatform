@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import javax.imageio.ImageIO;
-import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.time.LocalDate;
@@ -192,18 +191,9 @@ public class StarClosetDraftController {
         try {
             BufferedImage input=ImageIO.read(new ByteArrayInputStream(jpeg));
             if(input==null) throw new IOException("Invalid crop");
-            double scale=Math.min(1,256.0/Math.max(input.getWidth(),input.getHeight()));
-            BufferedImage output=new BufferedImage(Math.max(1,(int)Math.round(input.getWidth()*scale)),
-                Math.max(1,(int)Math.round(input.getHeight()*scale)),BufferedImage.TYPE_INT_RGB);
-            Graphics2D g=output.createGraphics();
             try {
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                g.drawImage(input,0,0,output.getWidth(),output.getHeight(),null);
-            } finally {g.dispose();input.flush();}
-            try(ByteArrayOutputStream buffer=new ByteArrayOutputStream()) {
-                if(!ImageIO.write(output,"jpeg",buffer)) throw new IOException("JPEG encoding unavailable");
-                return buffer.toByteArray();
-            } finally {output.flush();}
+                return compressJpeg(input, 256, THUMBNAIL_MAX_BYTES).bytes();
+            } finally { input.flush(); }
         } catch(IOException ex) {throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,"Thumbnail generation failed");}
     }
 }
