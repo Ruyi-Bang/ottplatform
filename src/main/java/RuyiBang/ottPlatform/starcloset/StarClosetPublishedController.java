@@ -34,8 +34,12 @@ public class StarClosetPublishedController {
     public record PublishRequest(
         @AssertTrue(message="Confirm permission to publicly display the cropped photograph") boolean publicationRightsConfirmed,
         @AssertTrue(message="Confirm that the item and event details have been reviewed") boolean editorialReviewConfirmed,
-        @NotBlank @Size(max=1000) String description
+        @NotBlank @Size(max=1000) String description,
+        @Valid RetailerMatch retailerMatch
     ) {}
+
+    public record RetailerMatch(@NotBlank @Size(max=2048) String retailerUrl,
+        @NotNull MatchType matchType,@Size(max=1000) String evidence) {}
 
     public record PublishedItem(UUID id, UUID eventId, String celebrity, String event,
         LocalDate eventDate, String sourceUrl, String photoCredit, Category category,
@@ -49,6 +53,17 @@ public class StarClosetPublishedController {
     @SecurityRequirement(name="bearerAuth")
     public PublishedItem publish(@PathVariable UUID itemId,@Valid @RequestBody PublishRequest request) {
         return transaction.execute(status -> {
+            if(request.retailerMatch()!=null) {
+                RetailerMatch match=request.retailerMatch();
+                String evidence=match.evidence()==null?"":match.evidence().strip();
+                if(match.matchType()==MatchType.EXACT&&evidence.isBlank())
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Provide evidence for an exact retailer match");
+                String url=validateHttps(match.retailerUrl().strip().split("#",2)[0]).toASCIIString();
+                int saved=jdbc.update("""
+                    UPDATE starcloset_item_draft SET retailer_url=?,match_type=?,match_evidence=? WHERE id=?
+                    """,url,match.matchType().name(),evidence,itemId);
+                if(saved==0)throw notFound();
+            }
             int changed=jdbc.update("""
                 INSERT INTO starcloset_published_item(id,event_id,celebrity,event_name,event_date,
                   source_url,photo_credit,category,item_name,brand,color,description,image_width,image_height)
@@ -208,6 +223,11 @@ public class StarClosetPublishedController {
             java.net.URI uri=java.net.URI.create(value);
             return "https".equalsIgnoreCase(uri.getScheme())&&uri.getHost()!=null&&uri.getUserInfo()==null?uri.toASCIIString():null;
         }catch(IllegalArgumentException ex){return null;}
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<java.util.Map<String,String>> publicationStatus(ResponseStatusException ex) {
+        return ResponseEntity.status(ex.getStatusCode()).body(java.util.Map.of("message",ex.getReason()==null?"Request failed":ex.getReason()));
     }
 
     private static ResponseStatusException notFound() {
