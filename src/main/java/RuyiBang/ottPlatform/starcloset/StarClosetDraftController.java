@@ -43,7 +43,7 @@ public class StarClosetDraftController {
     }
 
     public record DraftSummary(UUID id, String celebrity, String event, LocalDate eventDate,
-        String sourceUrl, String photoCredit, String mediaRights, long itemCount) {}
+        String sourceUrl, String photoCredit, String mediaRights, long itemCount, UUID celebrityId) {}
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
         MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath) {}
@@ -57,7 +57,7 @@ public class StarClosetDraftController {
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
-            @RequestPart("image") MultipartFile photo) {
+            @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId) {
         String sourceUrl=normalizeSourceUrl(request.sourceUrl());
         if (!request.mediaPermissionConfirmed()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "Confirm permission to use the photo");
@@ -81,10 +81,11 @@ public class StarClosetDraftController {
             }
             UUID eventId = UUID.randomUUID();
             transaction.executeWithoutResult(status -> {
+                CelebrityIdentity celebrity=resolveCelebrity(celebrityId,request.celebrity());
                 jdbc.update("""
-                    INSERT INTO starcloset_event_draft(id,celebrity,event_name,event_date,source_url,photo_credit,media_rights)
-                    VALUES (?,?,?,?,?,?,?)
-                    """, eventId, request.celebrity(), request.event(), request.eventDate(), sourceUrl,
+                    INSERT INTO starcloset_event_draft(id,celebrity_id,celebrity,event_name,event_date,source_url,photo_credit,media_rights)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """, eventId, celebrity.id(),celebrity.name(), request.event(), request.eventDate(), sourceUrl,
                     request.photoCredit(), request.mediaRights());
                 storeCover(eventId,coverPreview,coverThumbnail);
                 for (int i=0;i<extracted.items().size();i++) {
@@ -102,7 +103,22 @@ public class StarClosetDraftController {
         } finally { slots.release(); }
     }
 
-    public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount) {}
+    public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID celebrityId) {}
+    private record CelebrityIdentity(UUID id,String name) {}
+    private CelebrityIdentity resolveCelebrity(UUID id,String name) {
+        if(id!=null) {
+            var rows=jdbc.query("SELECT id,display_name FROM starcloset_celebrity WHERE id=?",
+                (rs,n)->new CelebrityIdentity(rs.getObject(1,UUID.class),rs.getString(2)),id);
+            if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Selected celebrity no longer exists");
+            return rows.getFirst();
+        }
+        return jdbc.queryForObject("""
+            INSERT INTO starcloset_celebrity(display_name)
+            VALUES (btrim(regexp_replace(?, '[[:space:]]+', ' ', 'g')))
+            ON CONFLICT(normalized_name) DO UPDATE SET display_name=starcloset_celebrity.display_name
+            RETURNING id,display_name
+            """,(rs,n)->new CelebrityIdentity(rs.getObject(1,UUID.class),rs.getString(2)),name);
+    }
 
     @GetMapping("/celebrities")
     public List<CelebrityGroup> celebrities(@RequestParam(defaultValue="0") int page,
@@ -111,28 +127,30 @@ public class StarClosetDraftController {
         if (page<0 || page>10000 || size<1 || size>50 || q.length()>150)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination or filter");
         return jdbc.query("""
-            SELECT lower(btrim(e.celebrity)) AS celebrity_key,min(btrim(e.celebrity)) AS celebrity,
+            SELECT c.id,c.normalized_name AS celebrity_key,c.display_name AS celebrity,
               count(DISTINCT e.id) AS event_count,count(i.id) AS item_count
-            FROM starcloset_event_draft e LEFT JOIN starcloset_item_draft i ON i.event_id=e.id
-            WHERE strpos(lower(btrim(e.celebrity)),lower(btrim(?)))>0
-            GROUP BY lower(btrim(e.celebrity)) ORDER BY celebrity_key
+            FROM starcloset_celebrity c LEFT JOIN starcloset_event_draft e ON e.celebrity_id=c.id
+              LEFT JOIN starcloset_item_draft i ON i.event_id=e.id
+            WHERE strpos(c.normalized_name,lower(btrim(regexp_replace(?, '[[:space:]]+', ' ', 'g'))))>0
+            GROUP BY c.id,c.normalized_name,c.display_name ORDER BY celebrity_key,c.id
             LIMIT ? OFFSET ?
             """,(rs,n)->new CelebrityGroup(rs.getString("celebrity_key"),rs.getString("celebrity"),
-                rs.getLong("event_count"),rs.getLong("item_count")),q,size,(long)page*size);
+                rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("id",UUID.class)),q,size,(long)page*size);
     }
 
     @GetMapping
     public List<DraftSummary> list(@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size,
-            @RequestParam(defaultValue="") @Size(max=150) String celebrity) {
+            @RequestParam(defaultValue="") @Size(max=150) String celebrity,@RequestParam(required=false) UUID celebrityId) {
         if (page<0 || page>10000 || size<1 || size>50 || celebrity.length()>150)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination or filter");
         return jdbc.query("""
             SELECT e.*, (SELECT count(*) FROM starcloset_item_draft i WHERE i.event_id=e.id) AS item_count
             FROM starcloset_event_draft e
-            WHERE (?='' OR lower(btrim(e.celebrity))=lower(btrim(?)))
+            WHERE (CAST(? AS uuid) IS NULL OR e.celebrity_id=CAST(? AS uuid))
+              AND (CAST(? AS uuid) IS NOT NULL OR ?='' OR lower(btrim(e.celebrity))=lower(btrim(?)))
             ORDER BY event_date DESC,created_at DESC,id DESC LIMIT ? OFFSET ?
-            """, (rs,n)->summary(rs),celebrity,celebrity,size,(long)page*size);
+            """, (rs,n)->summary(rs),celebrityId,celebrityId,celebrityId,celebrity,celebrity,size,(long)page*size);
     }
 
     @GetMapping("/{eventId}")
@@ -168,17 +186,18 @@ public class StarClosetDraftController {
         @NotBlank @Size(max=2048) String sourceUrl,
         @NotBlank @Size(max=300) String photoCredit,
         @NotBlank @Size(max=1000) String mediaRights,
-        @AssertTrue boolean mediaPermissionConfirmed) {}
+        @AssertTrue boolean mediaPermissionConfirmed,UUID celebrityId) {}
 
     @PatchMapping("/{eventId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void editEvent(@PathVariable UUID eventId,@Valid @RequestBody EventEdit request) {
         String url=normalizeSourceUrl(request.sourceUrl());
         transaction.executeWithoutResult(status -> {
+            CelebrityIdentity celebrity=resolveCelebrity(request.celebrityId(),request.celebrity());
             changed(jdbc.update("""
-                UPDATE starcloset_event_draft SET celebrity=?,event_name=?,event_date=?,
+                UPDATE starcloset_event_draft SET celebrity_id=?,celebrity=?,event_name=?,event_date=?,
                   source_url=?,photo_credit=?,media_rights=? WHERE id=?
-                """,request.celebrity().strip(),request.event().strip(),request.eventDate(),
+                """,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),
                 url,request.photoCredit().strip(),request.mediaRights().strip(),eventId));
             // A changed event attribution or rights record requires renewed cover approval.
             jdbc.update("UPDATE starcloset_event_cover SET public_approved=false,updated_at=now() WHERE event_id=?",eventId);
@@ -311,7 +330,7 @@ public class StarClosetDraftController {
     private static DraftSummary summary(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new DraftSummary(rs.getObject("id",UUID.class),rs.getString("celebrity"),rs.getString("event_name"),
             rs.getObject("event_date",LocalDate.class),rs.getString("source_url"),rs.getString("photo_credit"),
-            rs.getString("media_rights"),rs.getLong("item_count"));
+            rs.getString("media_rights"),rs.getLong("item_count"),rs.getObject("celebrity_id",UUID.class));
     }
 
     static byte[] thumbnail(byte[] jpeg) {
