@@ -17,8 +17,8 @@ import java.util.UUID;
 import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 
 /**
- * Explicit publication snapshots. Draft notes, media rights evidence and retailer URLs
- * stay private. No live affiliate links or AI processing.
+ * Explicit publication snapshots. Draft notes, media rights and match evidence stay private.
+ * Published items expose saved ordinary retailer links.
  */
 @RestController
 @Tag(name="StarCloset publication")
@@ -40,7 +40,9 @@ public class StarClosetPublishedController {
     public record PublishedItem(UUID id, UUID eventId, String celebrity, String event,
         LocalDate eventDate, String sourceUrl, String photoCredit, Category category,
         String itemName, String brand, String color, String description, int imageWidth,
-        int imageHeight, String imagePath, String thumbnailPath) {}
+        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType) {}
+    public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID coverId) {}
+    public record EventGroup(UUID id,String event,LocalDate eventDate,long itemCount,UUID coverId) {}
 
     @PutMapping("/api/starcloset/manual/drafts/items/{itemId}/publish")
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
@@ -77,17 +79,58 @@ public class StarClosetPublishedController {
     public List<PublishedItem> catalog(@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="24") int size,
             @RequestParam(required=false) Category category,
-            @RequestParam(required=false) @Size(max=150) String q) {
+            @RequestParam(required=false) @Size(max=150) String q,
+            @RequestParam(required=false) UUID eventId) {
         if(page<0 || page>10000 || size<1 || size>50 || (q!=null && q.length()>150))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid catalog filter or pagination");
         String term=q==null?"":q.strip().toLowerCase(java.util.Locale.ROOT);
         String cat=category==null?"":category.name();
         return jdbc.query("""
-            SELECT * FROM starcloset_published_item
-            WHERE (?='' OR category=?) AND
-              (?='' OR strpos(lower(celebrity||' '||event_name||' '||item_name||' '||coalesce(brand,'')),?)>0)
-            ORDER BY published_at DESC,id DESC LIMIT ? OFFSET ?
-            """,(rs,n)->map(rs),cat,cat,term,term,size,(long)page*size);
+            SELECT p.*,i.retailer_url,i.match_type FROM starcloset_published_item p
+            JOIN starcloset_item_draft i ON i.id=p.id
+            WHERE (?='' OR p.category=?) AND
+              (?='' OR strpos(lower(p.celebrity||' '||p.event_name||' '||p.item_name||' '||coalesce(p.brand,'')),?)>0)
+              AND (CAST(? AS uuid) IS NULL OR p.event_id=CAST(? AS uuid))
+            ORDER BY p.published_at DESC,p.id DESC LIMIT ? OFFSET ?
+            """,(rs,n)->map(rs),cat,cat,term,term,eventId,eventId,size,(long)page*size);
+    }
+
+    @GetMapping("/public/starcloset/catalog/celebrities")
+    public List<CelebrityGroup> celebrities(@RequestParam(defaultValue="0") int page,
+            @RequestParam(defaultValue="24") int size,@RequestParam(defaultValue="") String q) {
+        checkPage(page,size);
+        if(q.length()>150)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid search");
+        String term=q.strip().toLowerCase(java.util.Locale.ROOT);
+        return jdbc.query("""
+            SELECT lower(trim(celebrity)) AS celebrity_key,min(trim(celebrity)) AS celebrity,
+              count(DISTINCT event_id) AS event_count,count(*) AS item_count,
+              (array_agg(id ORDER BY published_at DESC,id DESC))[1] AS cover_id
+            FROM starcloset_published_item
+            WHERE (?='' OR strpos(lower(celebrity),?)>0)
+            GROUP BY lower(trim(celebrity))
+            ORDER BY max(published_at) DESC,celebrity_key LIMIT ? OFFSET ?
+            """,(rs,n)->new CelebrityGroup(rs.getString("celebrity_key"),rs.getString("celebrity"),
+              rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("cover_id",UUID.class)),term,term,size,(long)page*size);
+    }
+
+    @GetMapping("/public/starcloset/catalog/events")
+    public List<EventGroup> events(@RequestParam String celebrity,
+            @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="24") int size) {
+        checkPage(page,size);
+        if(celebrity.isBlank()||celebrity.length()>150)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid celebrity");
+        return jdbc.query("""
+            SELECT event_id,min(event_name) AS event_name,max(event_date) AS event_date,
+              count(*) AS item_count,(array_agg(id ORDER BY published_at DESC,id DESC))[1] AS cover_id
+            FROM starcloset_published_item WHERE lower(trim(celebrity))=?
+            GROUP BY event_id ORDER BY max(event_date) DESC,event_id LIMIT ? OFFSET ?
+            """,(rs,n)->new EventGroup(rs.getObject("event_id",UUID.class),rs.getString("event_name"),
+              rs.getObject("event_date",LocalDate.class),rs.getLong("item_count"),rs.getObject("cover_id",UUID.class)),
+              celebrity.strip().toLowerCase(java.util.Locale.ROOT),size,(long)page*size);
+    }
+
+    private static void checkPage(int page,int size) {
+        if(page<0||page>10000||size<1||size>50)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination");
     }
 
     @GetMapping("/public/starcloset/catalog/{itemId}")
@@ -105,7 +148,7 @@ public class StarClosetPublishedController {
     public ResponseEntity<byte[]> thumbnail(@PathVariable UUID itemId) {return picture(itemId,true);}
 
     private PublishedItem load(UUID id) {
-        var rows=jdbc.query("SELECT * FROM starcloset_published_item WHERE id=?",(rs,n)->map(rs),id);
+        var rows=jdbc.query("SELECT p.*,i.retailer_url,i.match_type FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?",(rs,n)->map(rs),id);
         if(rows.isEmpty()) throw notFound();
         return rows.getFirst();
     }
@@ -127,7 +170,15 @@ public class StarClosetPublishedController {
             rs.getString("event_name"),rs.getObject("event_date",LocalDate.class),rs.getString("source_url"),
             rs.getString("photo_credit"),Category.valueOf(rs.getString("category")),rs.getString("item_name"),
             rs.getString("brand"),rs.getString("color"),rs.getString("description"),rs.getInt("image_width"),
-            rs.getInt("image_height"),base+"/image",base+"/thumbnail");
+            rs.getInt("image_height"),base+"/image",base+"/thumbnail",safeRetailer(rs.getString("retailer_url")),rs.getString("match_type"));
+    }
+
+    private static String safeRetailer(String value) {
+        if(value==null||value.isBlank())return null;
+        try {
+            java.net.URI uri=java.net.URI.create(value);
+            return "https".equalsIgnoreCase(uri.getScheme())&&uri.getHost()!=null&&uri.getUserInfo()==null?uri.toASCIIString():null;
+        }catch(IllegalArgumentException ex){return null;}
     }
 
     private static ResponseStatusException notFound() {
