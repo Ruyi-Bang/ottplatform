@@ -24,7 +24,7 @@ import java.util.concurrent.Semaphore;
 import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 
 /**
- * PostgreSQL-backed pilot catalog. Stores reviewed photo crops, not original uploads.
+ * PostgreSQL-backed pilot catalog. Stores reviewed photo crops and compressed event covers, not original uploads.
  * All routes are private to administrators. The PostgreSQL schema is provisioned externally.
  */
 @RestController
@@ -47,7 +47,8 @@ public class StarClosetDraftController {
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
         MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath) {}
-    public record DraftDetail(DraftSummary event, List<DraftItem> items, String status) {}
+    public record DraftDetail(DraftSummary event, List<DraftItem> items, String status, boolean coverAvailable, boolean coverApproved) {}
+    public record CoverApproval(boolean approved) {}
     public record ProductMatch(@NotBlank @Size(max=2048) String retailerUrl,
         @NotNull MatchType matchType, @NotBlank @Size(max=1000) String evidence) {}
     public record ItemEdit(@NotNull Category category, @NotBlank @Size(max=150) String itemName,
@@ -64,7 +65,13 @@ public class StarClosetDraftController {
         try {
             BufferedImage source = decodeImage(photo);
             ExtractResponse extracted;
-            try { extracted = cropItems(request, source); } finally { source.flush(); }
+            byte[] coverPreview;
+            byte[] coverThumbnail;
+            try {
+                coverPreview=compressJpeg(source,1400,PREVIEW_MAX_BYTES).bytes();
+                coverThumbnail=compressJpeg(source,256,THUMBNAIL_MAX_BYTES).bytes();
+                extracted=cropItems(request,source);
+            } finally { source.flush(); }
             List<byte[]> pictures = new ArrayList<>();
             List<byte[]> thumbs = new ArrayList<>();
             for (CroppedItem item : extracted.items()) {
@@ -79,6 +86,7 @@ public class StarClosetDraftController {
                     VALUES (?,?,?,?,?,?,?)
                     """, eventId, request.celebrity(), request.event(), request.eventDate(), request.sourceUrl(),
                     request.photoCredit(), request.mediaRights());
+                storeCover(eventId,coverPreview,coverThumbnail);
                 for (int i=0;i<extracted.items().size();i++) {
                     CroppedItem item=extracted.items().get(i);
                     CropRegion region=item.crop();
@@ -148,7 +156,9 @@ public class StarClosetDraftController {
                     rs.getInt("image_width"),rs.getInt("image_height"),rs.getString("retailer_url"),
                     match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail");
             },eventId);
-        return new DraftDetail(events.getFirst(),items,"DRAFT");
+        var covers=jdbc.query("SELECT public_approved FROM starcloset_event_cover WHERE event_id=?",
+            (rs,n)->rs.getBoolean(1),eventId);
+        return new DraftDetail(events.getFirst(),items,"DRAFT",!covers.isEmpty(),!covers.isEmpty()&&covers.getFirst());
     }
 
     public record EventEdit(
@@ -170,6 +180,8 @@ public class StarClosetDraftController {
                   source_url=?,photo_credit=?,media_rights=? WHERE id=?
                 """,request.celebrity().strip(),request.event().strip(),request.eventDate(),
                 url,request.photoCredit().strip(),request.mediaRights().strip(),eventId));
+            // A changed event attribution or rights record requires renewed cover approval.
+            jdbc.update("UPDATE starcloset_event_cover SET public_approved=false,updated_at=now() WHERE event_id=?",eventId);
             // Refresh existing published rows only; never publish an unpublished draft.
             jdbc.update("""
                 UPDATE starcloset_published_item p SET celebrity=e.celebrity,event_name=e.event_name,
@@ -177,6 +189,49 @@ public class StarClosetDraftController {
                 FROM starcloset_event_draft e WHERE p.event_id=e.id AND e.id=?
                 """,eventId);
         });
+    }
+
+    private void storeCover(UUID eventId,byte[] preview,byte[] thumb) {
+        jdbc.update("""
+            INSERT INTO starcloset_event_cover(event_id,preview_bytes,thumbnail_bytes,public_approved)
+            VALUES (?,?,?,false)
+            ON CONFLICT(event_id) DO UPDATE SET preview_bytes=EXCLUDED.preview_bytes,
+                thumbnail_bytes=EXCLUDED.thumbnail_bytes,public_approved=false,updated_at=now()
+            """,eventId,preview,thumb);
+    }
+
+    @PutMapping(value="/{eventId}/cover",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void uploadCover(@PathVariable UUID eventId,@RequestPart("image") MultipartFile photo,
+            @RequestParam boolean mediaPermissionConfirmed) {
+        if(!mediaPermissionConfirmed)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm photo permission");
+        if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Image processing busy");
+        try {
+            BufferedImage source=decodeImage(photo);
+            try {
+                byte[] preview=compressJpeg(source,1400,PREVIEW_MAX_BYTES).bytes();
+                byte[] thumb=compressJpeg(source,256,THUMBNAIL_MAX_BYTES).bytes();
+                transaction.executeWithoutResult(status->{
+                    var ids=jdbc.query("SELECT id FROM starcloset_event_draft WHERE id=? FOR UPDATE",(rs,n)->rs.getObject(1,UUID.class),eventId);
+                    if(ids.isEmpty())throw notFound();
+                    storeCover(eventId,preview,thumb);
+                });
+            } finally {source.flush();}
+        } finally {slots.release();}
+    }
+
+    @PutMapping("/{eventId}/cover/approval")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void approveCover(@PathVariable UUID eventId,@RequestBody CoverApproval approval) {
+        changed(jdbc.update("UPDATE starcloset_event_cover SET public_approved=?,updated_at=now() WHERE event_id=?",approval.approved(),eventId));
+    }
+
+    @GetMapping(value="/{eventId}/cover",produces=MediaType.IMAGE_JPEG_VALUE)
+    public ResponseEntity<byte[]> cover(@PathVariable UUID eventId) {
+        var rows=jdbc.query("SELECT preview_bytes FROM starcloset_event_cover WHERE event_id=?",(rs,n)->rs.getBytes(1),eventId);
+        if(rows.isEmpty())throw notFound();
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
+            .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());
     }
 
     @PatchMapping("/items/{itemId}")
