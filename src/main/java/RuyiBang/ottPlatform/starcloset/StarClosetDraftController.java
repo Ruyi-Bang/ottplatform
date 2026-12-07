@@ -58,7 +58,7 @@ public class StarClosetDraftController {
     @ResponseStatus(HttpStatus.CREATED)
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
             @RequestPart("image") MultipartFile photo) {
-        validateHttps(request.sourceUrl());
+        String sourceUrl=normalizeSourceUrl(request.sourceUrl());
         if (!request.mediaPermissionConfirmed()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "Confirm permission to use the photo");
         if (!slots.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Image processing busy");
@@ -84,7 +84,7 @@ public class StarClosetDraftController {
                 jdbc.update("""
                     INSERT INTO starcloset_event_draft(id,celebrity,event_name,event_date,source_url,photo_credit,media_rights)
                     VALUES (?,?,?,?,?,?,?)
-                    """, eventId, request.celebrity(), request.event(), request.eventDate(), request.sourceUrl(),
+                    """, eventId, request.celebrity(), request.event(), request.eventDate(), sourceUrl,
                     request.photoCredit(), request.mediaRights());
                 storeCover(eventId,coverPreview,coverThumbnail);
                 for (int i=0;i<extracted.items().size();i++) {
@@ -173,7 +173,7 @@ public class StarClosetDraftController {
     @PatchMapping("/{eventId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void editEvent(@PathVariable UUID eventId,@Valid @RequestBody EventEdit request) {
-        String url=validateHttps(request.sourceUrl()).toASCIIString();
+        String url=normalizeSourceUrl(request.sourceUrl());
         transaction.executeWithoutResult(status -> {
             changed(jdbc.update("""
                 UPDATE starcloset_event_draft SET celebrity=?,event_name=?,event_date=?,
@@ -189,6 +189,20 @@ public class StarClosetDraftController {
                 FROM starcloset_event_draft e WHERE p.event_id=e.id AND e.id=?
                 """,eventId);
         });
+    }
+
+    // Source page fragments are browser navigation hints, not server destinations.
+    private static String normalizeSourceUrl(String input) {
+        String value=input==null?"":input.strip();
+        int fragment=value.indexOf('#');
+        if(fragment>=0)value=value.substring(0,fragment);
+        return validateHttps(value).toASCIIString();
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<java.util.Map<String,String>> draftStatus(ResponseStatusException ex) {
+        String reason=ex.getReason()==null?"Request failed":ex.getReason();
+        return ResponseEntity.status(ex.getStatusCode()).body(java.util.Map.of("message",reason));
     }
 
     private void storeCover(UUID eventId,byte[] preview,byte[] thumb) {
