@@ -37,8 +37,14 @@ public class StarClosetPublishedController {
         @AssertTrue(message="Confirm permission to publicly display the cropped photograph") boolean publicationRightsConfirmed,
         @AssertTrue(message="Confirm that the item and event details have been reviewed") boolean editorialReviewConfirmed,
         @NotBlank @Size(max=1000) String description,
-        @Valid RetailerMatch retailerMatch
-    ) {}
+        @Valid RetailerMatch retailerMatch,
+        boolean coverPublicationRightsConfirmed
+    ) {
+        // Older clients may publish an item without granting full-photo rights.
+        public PublishRequest(boolean publicationRightsConfirmed,boolean editorialReviewConfirmed,String description,RetailerMatch retailerMatch){
+            this(publicationRightsConfirmed,editorialReviewConfirmed,description,retailerMatch,false);
+        }
+    }
 
     public record RetailerMatch(@NotBlank @Size(max=2048) String retailerUrl,
         @NotNull MatchType matchType,@Size(max=1000) String evidence) {}
@@ -85,6 +91,15 @@ public class StarClosetPublishedController {
                 """,request.description().strip(),itemId);
             if(changed==0) throw notFound();
             jdbc.update("UPDATE starcloset_item_draft SET public_description=? WHERE id=?",request.description().strip(),itemId);
+            // Approve the event cover atomically with the reviewed item when full-photo rights are confirmed.
+            // No cover is created automatically; other items remain drafts.
+            if(request.coverPublicationRightsConfirmed()){
+                jdbc.update("""
+                    UPDATE starcloset_event_cover c SET public_approved=true,updated_at=now()
+                    FROM starcloset_item_draft i WHERE i.id=? AND i.event_id=c.event_id
+                    AND c.public_approved IS NOT TRUE
+                    """,itemId);
+            }
             return load(itemId);
         });
     }
@@ -127,7 +142,7 @@ public class StarClosetPublishedController {
               trim(both '-' from regexp_replace(m.normalized_name,'[^a-z0-9]+','-','g')) AS base_slug,
               count(DISTINCT p.event_id) AS event_count,count(*) AS item_count,max(p.published_at) AS latest,
               (array_agg(p.id ORDER BY p.published_at DESC,p.id DESC))[1] AS cover_id,
-              (array_agg(p.event_id ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,p.event_date DESC,p.published_at DESC,p.id DESC)
+              (array_agg(p.event_id ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,e.created_at DESC,p.published_at DESC,p.id DESC)
                  FILTER (WHERE c.public_approved IS TRUE))[1] AS cover_event_id
             FROM starcloset_published_item p JOIN starcloset_event_draft e ON e.id=p.event_id
             JOIN starcloset_celebrity m ON m.id=e.celebrity_id
