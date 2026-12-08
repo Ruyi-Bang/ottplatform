@@ -103,8 +103,13 @@ public class StarClosetManualController {
 
     // Pixel coordinates in the decoded original image, top-left origin.
     // Select coordinates using the server-generated photo-preview (decoded pixel orientation).
+    public record ObjectMask(@Min(1) @Max(384) int width,@Min(1) @Max(384) int height,
+        @NotBlank @Size(max=24576) String bits) {}
+
     public record CropRegion(@Min(0) int x, @Min(0) int y,
-        @Min(1) int width, @Min(1) int height) {}
+        @Min(1) int width, @Min(1) int height,@Valid ObjectMask mask) {
+        public CropRegion(int x,int y,int width,int height){this(x,y,width,height,null);}
+    }
 
     public record ItemSelection(
         @NotNull Category category,
@@ -142,8 +147,9 @@ public class StarClosetManualController {
                 (long) region.x() + region.width() > source.getWidth() ||
                 (long) region.y() + region.height() > source.getHeight())
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Crop region lies outside the original image");
-            BufferedImage selected = source.getSubimage(region.x(), region.y(), region.width(), region.height());
-            EncodedJpeg output = compressJpeg(selected, 1400, CROP_MAX_BYTES);
+            BufferedImage selected = extractSelection(source,region);
+            EncodedJpeg output;
+            try {output=compressJpeg(selected,1400,CROP_MAX_BYTES);} finally {selected.flush();}
             totalBytes += output.bytes().length;
             if (totalBytes > 4L * 1024 * 1024)
                 throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Combined cropped images exceed 4 MB");
@@ -154,6 +160,43 @@ public class StarClosetManualController {
         return new ExtractResponse(request.celebrity(), request.event(), request.eventDate(), request.sourceUrl(),
             request.photoCredit(), request.mediaRights(), source.getWidth(), source.getHeight(),
             List.copyOf(results), "DRAFT");
+    }
+
+    /** Mask is a bounded row-major bitset, MSB first, relative to the exact crop rectangle.
+     * Keep source pixels intact and composite excluded pixels onto white for JPEG compatibility.
+     */
+    static BufferedImage extractSelection(BufferedImage source,CropRegion region) {
+        BufferedImage selected=source.getSubimage(region.x(),region.y(),region.width(),region.height());
+        ObjectMask mask=region.mask();
+        if(mask==null)return selected;
+        int mw=mask.width(),mh=mask.height();
+        if(mw<1||mh<1||mw>384||mh>384||mask.bits()==null||mask.bits().length()>24576)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid item outline dimensions");
+        byte[] bits;
+        try{bits=Base64.getDecoder().decode(mask.bits());}
+        catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid item outline encoding");}
+        int count=mw*mh;
+        if(bits.length!=(count+7)/8)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Item outline has an incorrect size");
+        boolean any=false;
+        for(int i=0;i<count;i++)if((bits[i/8]&(128>>(i%8)))!=0){any=true;break;}
+        if(!any)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"The item outline is empty");
+        double scale=Math.min(1.0,1400.0/Math.max(region.width(),region.height()));
+        int w=Math.max(1,(int)Math.round(region.width()*scale)),h=Math.max(1,(int)Math.round(region.height()*scale));
+        BufferedImage output=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
+        Graphics2D g=output.createGraphics();
+        try{
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.drawImage(selected,0,0,w,h,null);
+        }finally{g.dispose();selected.flush();}
+        for(int y=0;y<h;y++){
+            int my=Math.min(mh-1,(int)((y+0.5)*mh/h));
+            for(int x=0;x<w;x++){
+                int mx=Math.min(mw-1,(int)((x+0.5)*mw/w)),i=my*mw+mx;
+                if((bits[i/8]&(128>>(i%8)))==0)output.setRGB(x,y,0xFFFFFF);
+            }
+        }
+        return output;
     }
 
     record EncodedJpeg(byte[] bytes, int width, int height) {}

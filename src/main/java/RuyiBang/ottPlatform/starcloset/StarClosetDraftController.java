@@ -534,7 +534,7 @@ public class StarClosetDraftController {
                     (long)region.y()+region.height()>source.getHeight())
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Crop region lies outside the original image");
                 reusablePhoto=compressJpeg(source,2400,900*1024).bytes();
-                BufferedImage selected=source.getSubimage(region.x(),region.y(),region.width(),region.height());
+                BufferedImage selected=extractSelection(source,region);
                 try { output=compressJpeg(selected,1400,CROP_MAX_BYTES); }
                 finally { selected.flush(); }
             } finally { source.flush(); }
