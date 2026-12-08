@@ -46,7 +46,9 @@ public class StarClosetManualController {
     static final int THUMBNAIL_MAX_BYTES = 80 * 1024;
     static final int COVER_THUMBNAIL_MAX_BYTES = 100 * 1024;
     static final int PREVIEW_MAX_BYTES = 600 * 1024;
-    private final Semaphore slots = new Semaphore(2);
+    // One shared image-processing slot across preview, extraction and draft operations.
+    static final Semaphore IMAGE_SLOTS = new Semaphore(1);
+    private final Semaphore slots = IMAGE_SLOTS;
     private final AffiliateLinkProvider affiliateProvider = new AffiliatePreviewService();
 
     @PostMapping(path = "/extract", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -138,28 +140,41 @@ public class StarClosetManualController {
     public record LinkResponse(String provider, String itemName, String retailerUrl,
         MatchType matchType, String previewUrl, boolean active, String status, String disclosure) {}
 
-    static ExtractResponse cropItems(ExtractRequest request, BufferedImage source) {
-        List<CroppedItem> results = new ArrayList<>();
-        long totalBytes = 0;
-        for (ItemSelection item : request.items()) {
-            CropRegion region = item.crop();
-            if (region.x() < 0 || region.y() < 0 || region.width() < 1 || region.height() < 1 ||
-                (long) region.x() + region.width() > source.getWidth() ||
-                (long) region.y() + region.height() > source.getHeight())
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Crop region lies outside the original image");
-            BufferedImage selected = extractSelection(source,region);
-            EncodedJpeg output;
-            try {output=compressJpeg(selected,1400,CROP_MAX_BYTES);} finally {selected.flush();}
-            totalBytes += output.bytes().length;
-            if (totalBytes > 4L * 1024 * 1024)
-                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Combined cropped images exceed 4 MB");
-            results.add(new CroppedItem(item.category(), item.itemName(), item.brand(), item.color(),
-                item.notes(), region, output.width(), output.height(), "image/jpeg",
-                Base64.getEncoder().encodeToString(output.bytes()), "DRAFT"));
+    record PreparedItem(ItemSelection selection,EncodedJpeg image,byte[] thumbnail) {}
+
+    // The internal save path keeps binary JPEGs, avoiding base64 round trips and thumbnail re-decoding.
+    static List<PreparedItem> prepareItems(ExtractRequest request,BufferedImage source,boolean thumbnails) {
+        List<PreparedItem> results=new ArrayList<>();
+        long totalBytes=0;
+        for(ItemSelection item:request.items()){
+            CropRegion region=item.crop();
+            if(region.x()<0||region.y()<0||region.width()<1||region.height()<1||
+                (long)region.x()+region.width()>source.getWidth()||
+                (long)region.y()+region.height()>source.getHeight())
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Crop region lies outside the original image");
+            BufferedImage selected=extractSelection(source,region);
+            try{
+                EncodedJpeg output=compressJpeg(selected,1400,CROP_MAX_BYTES);
+                totalBytes+=output.bytes().length;
+                if(totalBytes>4L*1024*1024)
+                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,"Combined cropped images exceed 4 MB");
+                byte[] thumb=thumbnails?compressJpeg(selected,Math.min(480,Math.max(output.width(),output.height())),THUMBNAIL_MAX_BYTES).bytes():null;
+                results.add(new PreparedItem(item,output,thumb));
+            }finally{selected.flush();}
         }
-        return new ExtractResponse(request.celebrity(), request.event(), request.eventDate(), request.sourceUrl(),
-            request.photoCredit(), request.mediaRights(), source.getWidth(), source.getHeight(),
-            List.copyOf(results), "DRAFT");
+        return List.copyOf(results);
+    }
+
+    static ExtractResponse cropItems(ExtractRequest request,BufferedImage source){
+        List<CroppedItem> results=new ArrayList<>();
+        for(PreparedItem prepared:prepareItems(request,source,false)){
+            ItemSelection item=prepared.selection();
+            EncodedJpeg output=prepared.image();
+            results.add(new CroppedItem(item.category(),item.itemName(),item.brand(),item.color(),item.notes(),item.crop(),
+                output.width(),output.height(),"image/jpeg",Base64.getEncoder().encodeToString(output.bytes()),"DRAFT"));
+        }
+        return new ExtractResponse(request.celebrity(),request.event(),request.eventDate(),request.sourceUrl(),
+            request.photoCredit(),request.mediaRights(),source.getWidth(),source.getHeight(),List.copyOf(results),"DRAFT");
     }
 
     /** Mask is a bounded row-major bitset, MSB first, relative to the exact crop rectangle.
@@ -189,11 +204,12 @@ public class StarClosetManualController {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BICUBIC);
             g.drawImage(selected,0,0,w,h,null);
         }finally{g.dispose();selected.flush();}
+        int[] rgb=((java.awt.image.DataBufferInt)output.getRaster().getDataBuffer()).getData();
         for(int y=0;y<h;y++){
             int my=Math.min(mh-1,(int)((y+0.5)*mh/h));
             for(int x=0;x<w;x++){
                 int mx=Math.min(mw-1,(int)((x+0.5)*mw/w)),i=my*mw+mx;
-                if((bits[i/8]&(128>>(i%8)))==0)output.setRGB(x,y,0xECE8DF);
+                if((bits[i/8]&(128>>(i%8)))==0)rgb[y*w+x]=0xECE8DF;
             }
         }
         return output;
@@ -209,20 +225,22 @@ public class StarClosetManualController {
         final float[] qualities = {0.94f, 0.90f, 0.85f, 0.78f, 0.70f, 0.60f, 0.50f};
         try {
             for (int pass = 0; pass < 12; pass++) {
-                BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-                Graphics2D graphics = output.createGraphics();
-                try {
-                    graphics.setColor(java.awt.Color.WHITE);
-                    graphics.fillRect(0, 0, width, height);
-                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-                    graphics.drawImage(source, 0, 0, width, height, null);
-                } finally { graphics.dispose(); }
+                boolean reuse=source.getType()==BufferedImage.TYPE_INT_RGB&&source.getWidth()==width&&source.getHeight()==height;
+                BufferedImage output=reuse?source:new BufferedImage(width,height,BufferedImage.TYPE_INT_RGB);
+                if(!reuse){
+                    Graphics2D graphics=output.createGraphics();
+                    try{
+                        graphics.setColor(java.awt.Color.WHITE);graphics.fillRect(0,0,width,height);
+                        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                        graphics.drawImage(source,0,0,width,height,null);
+                    }finally{graphics.dispose();}
+                }
                 try {
                     for (float quality : qualities) {
                         byte[] bytes = encodeJpeg(output, quality);
                         if (bytes.length <= maxBytes) return new EncodedJpeg(bytes, width, height);
                     }
-                } finally { output.flush(); }
+                } finally { if(!reuse)output.flush(); }
                 if (width == 1 && height == 1) break;
                 width = Math.max(1, (int) Math.floor(width * 0.75));
                 height = Math.max(1, (int) Math.floor(height * 0.75));

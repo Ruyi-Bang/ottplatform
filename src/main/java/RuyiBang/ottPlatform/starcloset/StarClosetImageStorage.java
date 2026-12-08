@@ -94,10 +94,13 @@ public class StarClosetImageStorage {
         if(bytes==null||bytes.length==0||bytes.length>1024*1024)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid image size");
         String key=family+"/"+id+"/"+variant+"-"+digest(bytes)+".jpg";
+        long start=System.nanoTime();
         try {
             client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType("image/jpeg").build(),
                 RequestBody.fromBytes(bytes));
+            long putMs=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
             if(!Arrays.equals(bytes,download(key)))throw new IllegalStateException("Stored image verification failed");
+            log.info("StarCloset storage verified: family={}, variant={}, bytes={}, putMs={}, totalMs={}",family,variant,bytes.length,putMs,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
             return key;
         }catch(RuntimeException ex){
             if(ex instanceof software.amazon.awssdk.services.s3.model.S3Exception s3){
@@ -109,6 +112,13 @@ public class StarClosetImageStorage {
     }
     private byte[] download(String key){
         return client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
+    }
+    // Draft thumbnails already have a SQL rollback copy. If it matches the verified S3 key,
+    // use that identical content rather than performing another remote GET for the admin grid.
+    public byte[] readThumbnail(String key,byte[] legacy){
+        if(legacy!=null&&legacy.length>0&&legacy.length<=1024*1024&&
+            (key==null||key.endsWith("-"+digest(legacy)+".jpg")))return legacy;
+        return read(key,legacy);
     }
     public byte[] read(String key,byte[] legacy){
         if(enabled()&&key!=null){
