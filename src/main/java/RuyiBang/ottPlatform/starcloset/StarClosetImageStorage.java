@@ -55,7 +55,6 @@ public class StarClosetImageStorage {
             uri.getHost(),region,this.bucket,fingerprint,configuredKey.matches("nak_live_[0-9a-fA-F]{32}"),secretKey.startsWith("nsk_live_"));
         client=S3Client.builder().endpointOverride(uri).region(Region.of(region))
             .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(configuredKey,secretKey)))
-            .forcePathStyle(true)
             .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
             .httpClientBuilder(UrlConnectionHttpClient.builder()
                 .connectionTimeout(Duration.ofSeconds(5)).socketTimeout(Duration.ofSeconds(12)))
