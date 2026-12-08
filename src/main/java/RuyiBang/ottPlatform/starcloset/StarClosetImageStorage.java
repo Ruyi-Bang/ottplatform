@@ -70,7 +70,10 @@ public class StarClosetImageStorage {
             if(!Arrays.equals(bytes,download(key)))throw new IllegalStateException("Stored image verification failed");
             return key;
         }catch(RuntimeException ex){
-            log.warn("StarCloset image storage write/verification failed: {}",ex.getClass().getSimpleName());
+            if(ex instanceof software.amazon.awssdk.services.s3.model.S3Exception s3){
+                String code=s3.awsErrorDetails()==null?"unknown":s3.awsErrorDetails().errorCode();
+                log.warn("StarCloset image storage failed: HTTP {}, S3 code {}",s3.statusCode(),code);
+            }else log.warn("StarCloset image storage write/verification failed: {}",ex.getClass().getSimpleName());
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Image storage unavailable; no catalog image was replaced");
         }
     }
