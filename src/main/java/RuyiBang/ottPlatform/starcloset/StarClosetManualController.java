@@ -239,21 +239,29 @@ public class StarClosetManualController {
     }
 
     static URI validateHttps(String input) {
-        try {
-            URI uri = URI.create(input);
-            String host = uri.getHost();
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null ||
-                    uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443) ||
-                    host.endsWith(".") || !host.contains(".") || host.matches("[0-9.]+") ||
-                    host.toLowerCase(Locale.ROOT).endsWith(".localhost") ||
-                    host.toLowerCase(Locale.ROOT).endsWith(".local") ||
-                    host.toLowerCase(Locale.ROOT).endsWith(".internal") ||
-                    uri.getRawFragment() != null) throw new IllegalArgumentException();
-            return uri;
-        } catch (IllegalArgumentException | NullPointerException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "Provide a public HTTPS URL without credentials or a fragment");
+        if(input==null||input.isBlank())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Source or product URL is required. Enter a public https:// web address.");
+        URI uri;
+        try {uri=URI.create(input.strip());}
+        catch(IllegalArgumentException ex){
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid URL format. Paste a complete HTTPS link without spaces or unsupported characters.");
         }
+        if(!"https".equalsIgnoreCase(uri.getScheme()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Use an HTTPS URL beginning with https://.");
+        if(uri.getRawUserInfo()!=null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Remove the username or password embedded in the URL.");
+        if(uri.getRawFragment()!=null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Remove the #fragment from the URL.");
+        String host=uri.getHost();
+        if(host==null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"The URL must include a valid public domain name.");
+        String lower=host.toLowerCase(Locale.ROOT);
+        if(host.endsWith(".")||!host.contains(".")||host.matches("[0-9.]+")||host.contains(":")||
+                lower.endsWith(".localhost")||lower.endsWith(".local")||lower.endsWith(".internal"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Use a public website domain, not a local or numeric network address.");
+        if(uri.getPort()!=-1&&uri.getPort()!=443)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Use the standard HTTPS port (443).");
+        return uri;
     }
 
     /** Future official provider adapters require approved merchant and publisher accounts. */
