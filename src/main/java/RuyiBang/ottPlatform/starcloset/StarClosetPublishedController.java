@@ -84,6 +84,7 @@ public class StarClosetPublishedController {
                   image_height=EXCLUDED.image_height,published_at=now()
                 """,request.description().strip(),itemId);
             if(changed==0) throw notFound();
+            jdbc.update("UPDATE starcloset_item_draft SET public_description=? WHERE id=?",request.description().strip(),itemId);
             return load(itemId);
         });
     }

@@ -49,7 +49,7 @@ public class StarClosetDraftController {
     public enum EventType { UNCLASSIFIED,MOVIE,SONG,PUBLIC_APPEARANCE,PHOTO_SHOOT,AWARDS,PROMOTION,SOCIAL_MEDIA,TV_SHOW,OTHER }
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
-        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights, boolean published) {}
+        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights, boolean published, String publicDescription) {}
     public record DraftDetail(DraftSummary event, List<DraftItem> items, String status, boolean coverAvailable, boolean coverApproved) {}
     public record CoverApproval(boolean approved) {}
     public record ProductMatch(@NotBlank @Size(max=2048) String retailerUrl,
@@ -198,7 +198,7 @@ public class StarClosetDraftController {
                     rs.getString("brand"),rs.getString("color"),rs.getString("notes"),
                     new CropRegion(rs.getInt("crop_x"),rs.getInt("crop_y"),rs.getInt("crop_width"),rs.getInt("crop_height")),
                     rs.getInt("image_width"),rs.getInt("image_height"),rs.getString("retailer_url"),
-                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"),rs.getBoolean("published"));
+                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"),rs.getBoolean("published"),rs.getString("public_description"));
             },eventId);
         var covers=jdbc.query("SELECT public_approved FROM starcloset_event_cover WHERE event_id=?",
             (rs,n)->rs.getBoolean(1),eventId);
@@ -303,11 +303,22 @@ public class StarClosetDraftController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void edit(@PathVariable UUID itemId,@Valid @RequestBody ItemEdit request) {
         transaction.executeWithoutResult(status -> {
-            // Changing the item clears its previous private product match.
+            // Notes-only edits preserve the match; identity changes require a new match review.
+            var rows=jdbc.query("SELECT category,item_name,brand,color FROM starcloset_item_draft WHERE id=? FOR UPDATE",
+                (rs,n)->new String[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4)},itemId);
+            if(rows.isEmpty())throw notFound();
+            String[] old=rows.getFirst();
+            boolean changedIdentity=!old[0].equals(request.category().name())
+                || !normalizedField(old[1]).equals(normalizedField(request.itemName()))
+                || !normalizedField(old[2]).equals(normalizedField(request.brand()))
+                || !normalizedField(old[3]).equals(normalizedField(request.color()));
             changed(jdbc.update("""
                 UPDATE starcloset_item_draft SET category=?,item_name=?,brand=?,color=?,notes=?,
-                  retailer_url=NULL,match_type=NULL,match_evidence=NULL WHERE id=?
-                """,request.category().name(),request.itemName().strip(),request.brand(),request.color(),request.notes(),itemId));
+                  retailer_url=CASE WHEN ? THEN NULL ELSE retailer_url END,
+                  match_type=CASE WHEN ? THEN NULL ELSE match_type END,
+                  match_evidence=CASE WHEN ? THEN NULL ELSE match_evidence END WHERE id=?
+                """,request.category().name(),request.itemName().strip(),request.brand(),request.color(),request.notes(),
+                changedIdentity,changedIdentity,changedIdentity,itemId));
             // Keep public metadata synchronized without changing visibility or description.
             jdbc.update("""
                 UPDATE starcloset_published_item p SET category=i.category,item_name=i.item_name,
@@ -416,6 +427,8 @@ public class StarClosetDraftController {
     public void deleteEvent(@PathVariable UUID eventId) {
         changed(jdbc.update("DELETE FROM starcloset_event_draft WHERE id=?",eventId));
     }
+
+    private static String normalizedField(String value) { return value==null?"":value.strip(); }
 
     private static void changed(int count) { if(count==0) throw notFound(); }
     private static ResponseStatusException notFound() {
