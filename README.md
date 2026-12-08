@@ -39,3 +39,7 @@ Swagger UI and OpenAPI documentation are enabled by default in every profile:
 Use your configured port if it differs from `8081`.
 To disable documentation, set both `SPRINGDOC_SWAGGER_UI_ENABLED=false` and
 `SPRINGDOC_API_DOCS_ENABLED=false`.
+
+## Database and storage migrations
+
+All SQL and bucket migrations belong in [ruyibangdb](https://github.com/Ruyi-Bang/ruyibangdb). Commit and execute reviewed migration scripts from that repository; do not add migrations or startup backfill jobs here. Runtime image storage integration stays in this application.
