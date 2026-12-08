@@ -302,6 +302,66 @@ public class StarClosetDraftController {
                 rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("id",UUID.class)),q,size,(long)page*size);
     }
 
+    public record CelebrityCoverOption(UUID eventId,String event,LocalDate eventDate,boolean eligible) {}
+    public record CelebrityCoverSettings(UUID preferredEventId,UUID effectiveEventId,List<CelebrityCoverOption> covers) {}
+    public record CelebrityCoverChoice(UUID eventId) {}
+
+    @GetMapping(value="/celebrities/{celebrityId}/covers/{eventId}/thumbnail",produces=MediaType.IMAGE_JPEG_VALUE)
+    public ResponseEntity<byte[]> celebrityCoverThumbnail(@PathVariable UUID celebrityId,@PathVariable UUID eventId) {
+        var rows=jdbc.query("""
+            SELECT c.thumbnail_object_key,c.thumbnail_bytes FROM starcloset_event_cover c
+            JOIN starcloset_event_draft e ON e.id=c.event_id
+            WHERE e.celebrity_id=? AND e.id=?
+            """,(rs,n)->storage.readThumbnail(rs.getString(1),rs.getBytes(2)),celebrityId,eventId);
+        if(rows.isEmpty())throw notFound();
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
+            .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());
+    }
+
+    @GetMapping("/celebrities/{celebrityId}/covers")
+    public CelebrityCoverSettings celebrityCovers(@PathVariable UUID celebrityId) {
+        var preferences=jdbc.query("SELECT preferred_cover_event_id FROM starcloset_celebrity WHERE id=?",
+            (rs,n)->rs.getObject(1,UUID.class),celebrityId);
+        if(preferences.isEmpty())throw notFound();
+        UUID preferred=preferences.getFirst();
+        var covers=jdbc.query("""
+            SELECT e.id,e.event_name,e.event_date,
+              c.public_approved AND EXISTS(SELECT 1 FROM starcloset_published_item p WHERE p.event_id=e.id) AS eligible
+            FROM starcloset_event_draft e JOIN starcloset_event_cover c ON c.event_id=e.id
+            WHERE e.celebrity_id=?
+            ORDER BY e.event_date DESC,e.id
+            """,(rs,n)->new CelebrityCoverOption(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,LocalDate.class),rs.getBoolean(4)),celebrityId);
+        var effective=jdbc.query("""
+            SELECT p.event_id FROM starcloset_published_item p
+            JOIN starcloset_event_draft e ON e.id=p.event_id
+            JOIN starcloset_celebrity m ON m.id=e.celebrity_id
+            JOIN starcloset_event_cover c ON c.event_id=e.id AND c.public_approved IS TRUE
+            WHERE m.id=?
+            ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,p.event_date DESC,p.published_at DESC,p.id DESC LIMIT 1
+            """,(rs,n)->rs.getObject(1,UUID.class),celebrityId);
+        return new CelebrityCoverSettings(preferred,effective.isEmpty()?null:effective.getFirst(),covers);
+    }
+
+    @PutMapping("/celebrities/{celebrityId}/cover")
+    public CelebrityCoverSettings setCelebrityCover(@PathVariable UUID celebrityId,@RequestBody CelebrityCoverChoice choice) {
+        return transaction.execute(status->{
+            UUID eventId=choice.eventId();
+            if(eventId==null){
+                changed(jdbc.update("UPDATE starcloset_celebrity SET preferred_cover_event_id=NULL WHERE id=?",celebrityId));
+            }else{
+                int saved=jdbc.update("""
+                    UPDATE starcloset_celebrity m SET preferred_cover_event_id=?
+                    WHERE m.id=? AND EXISTS(
+                      SELECT 1 FROM starcloset_event_draft e JOIN starcloset_event_cover c ON c.event_id=e.id
+                      WHERE e.id=? AND e.celebrity_id=m.id AND c.public_approved IS TRUE
+                      AND EXISTS(SELECT 1 FROM starcloset_published_item p WHERE p.event_id=e.id))
+                    """,eventId,celebrityId,eventId);
+                if(saved==0)throw new ResponseStatusException(HttpStatus.CONFLICT,"Choose an approved cover belonging to this celebrity with at least one published item");
+            }
+            return celebrityCovers(celebrityId);
+        });
+    }
+
     public record CelebrityEdit(@NotBlank @Size(max=150) String displayName) {}
 
     @GetMapping("/celebrities/{celebrityId}")
