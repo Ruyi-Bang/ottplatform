@@ -163,7 +163,7 @@ public class StarClosetManualController {
     }
 
     /** Mask is a bounded row-major bitset, MSB first, relative to the exact crop rectangle.
-     * Keep source pixels intact and composite excluded pixels onto white for JPEG compatibility.
+     * Keep source pixels intact and composite excluded pixels onto the warm neutral demo catalog background for JPEG compatibility.
      */
     static BufferedImage extractSelection(BufferedImage source,CropRegion region) {
         BufferedImage selected=source.getSubimage(region.x(),region.y(),region.width(),region.height());
@@ -193,7 +193,7 @@ public class StarClosetManualController {
             int my=Math.min(mh-1,(int)((y+0.5)*mh/h));
             for(int x=0;x<w;x++){
                 int mx=Math.min(mw-1,(int)((x+0.5)*mw/w)),i=my*mw+mx;
-                if((bits[i/8]&(128>>(i%8)))==0)output.setRGB(x,y,0xFFFFFF);
+                if((bits[i/8]&(128>>(i%8)))==0)output.setRGB(x,y,0xECE8DF);
             }
         }
         return output;
