@@ -64,7 +64,10 @@ public class StarClosetDraftController {
     @ResponseStatus(HttpStatus.CREATED)
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
             @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId,
-             @RequestParam(required=false) UUID eventId,@RequestParam(defaultValue="UNCLASSIFIED") EventType eventType) {
+             @RequestParam(required=false) UUID eventId,@RequestParam(defaultValue="UNCLASSIFIED") EventType eventType,
+             @RequestParam(required=false) String ingestionCandidateKey) {
+        if(ingestionCandidateKey!=null&&!ingestionCandidateKey.matches("[a-f0-9]{64}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid ingestion candidate");
         String sourceUrl=normalizeSourceUrl(request.sourceUrl());
         if (!request.mediaPermissionConfirmed()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "Confirm permission to use the photo");
@@ -88,6 +91,16 @@ public class StarClosetDraftController {
             UUID targetId = eventId==null?UUID.randomUUID():eventId;
              UUID photoId = UUID.randomUUID();
             transaction.executeWithoutResult(status -> {
+                if(ingestionCandidateKey!=null){
+                    var candidates=jdbc.query("""
+                        SELECT source_url,celebrity_name FROM starcloset_ingestion.candidate
+                        WHERE candidate_key=? AND review_status='ACCEPTED' AND catalog_event_id IS NULL FOR UPDATE
+                        """,(rs,n)->new String[]{rs.getString(1),rs.getString(2)},ingestionCandidateKey);
+                    if(candidates.isEmpty())throw new ResponseStatusException(HttpStatus.CONFLICT,"Ingestion candidate is no longer available. Refresh the inbox.");
+                    var candidate=candidates.getFirst();
+                    if(!sourceUrl.equals(normalizeSourceUrl(candidate[0]))||!request.celebrity().strip().replaceAll("\\s+"," ").equalsIgnoreCase(candidate[1].strip().replaceAll("\\s+"," ")))
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Ingestion candidate source or celebrity has changed. Return to the inbox.");
+                }
                 if(eventId==null){
                     CelebrityIdentity celebrity=resolveCelebrity(celebrityId,request.celebrity());
                     int inserted=jdbc.update("""
@@ -114,6 +127,15 @@ public class StarClosetDraftController {
                     var identity=existing.getFirst();
                     if(celebrityId==null||!celebrityId.equals(identity[0])||!request.event().equals(identity[1])||!request.eventDate().equals(identity[2]))
                         throw new ResponseStatusException(HttpStatus.CONFLICT,"Selected event has changed. Reload and select it again.");
+                }
+                if(ingestionCandidateKey!=null){
+                    int linked=jdbc.update("""
+                        UPDATE starcloset_ingestion.candidate i SET catalog_event_id=?,reviewed_at=now()
+                        FROM starcloset_event_draft e JOIN starcloset_celebrity c ON c.id=e.celebrity_id
+                        WHERE i.candidate_key=? AND i.catalog_event_id IS NULL AND i.review_status='ACCEPTED'
+                          AND e.id=? AND c.normalized_name=lower(btrim(regexp_replace(i.celebrity_name,'[[:space:]]+',' ','g')))
+                        """,targetId,ingestionCandidateKey,targetId);
+                    if(linked!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Ingestion candidate could not be linked to this celebrity.");
                 }
                 storeSourcePhoto(photoId,targetId,sourceUrl,request.photoCredit(),request.mediaRights(),reusablePhoto);
                 for(PreparedItem prepared:extracted){
