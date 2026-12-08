@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.http.*;
@@ -46,7 +47,7 @@ public class StarClosetDraftController {
 
     public record DraftSummary(UUID id, String celebrity, String event, LocalDate eventDate,
         String sourceUrl, String photoCredit, String mediaRights, long itemCount, UUID celebrityId, EventType eventType) {}
-    public enum EventType { UNCLASSIFIED,MOVIE,SONG,PUBLIC_APPEARANCE,PHOTO_SHOOT,AWARDS,PROMOTION,SOCIAL_MEDIA,TV_SHOW,OTHER }
+    public enum EventType { UNCLASSIFIED,MOVIE,SONG,PUBLIC_APPEARANCE,PHOTO_SHOOT,AWARDS,PROMOTION,SOCIAL_MEDIA,TV_SHOW,FESTIVAL,OTHER }
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
         MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights, boolean published, String publicDescription) {}
@@ -158,6 +159,49 @@ public class StarClosetDraftController {
             LIMIT ? OFFSET ?
             """,(rs,n)->new CelebrityGroup(rs.getString("celebrity_key"),rs.getString("celebrity"),
                 rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("id",UUID.class)),q,size,(long)page*size);
+    }
+
+    public record CelebrityEdit(@NotBlank @Size(max=150) String displayName) {}
+
+    @GetMapping("/celebrities/{celebrityId}")
+    public CelebrityGroup celebrity(@PathVariable UUID celebrityId) {
+        var rows=jdbc.query("""
+            SELECT c.id,c.normalized_name AS celebrity_key,c.display_name AS celebrity,
+              count(DISTINCT e.id) AS event_count,count(i.id) AS item_count
+            FROM starcloset_celebrity c LEFT JOIN starcloset_event_draft e ON e.celebrity_id=c.id
+              LEFT JOIN starcloset_item_draft i ON i.event_id=e.id
+            WHERE c.id=? GROUP BY c.id,c.normalized_name,c.display_name
+            """,(rs,n)->new CelebrityGroup(rs.getString("celebrity_key"),rs.getString("celebrity"),
+                rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("id",UUID.class)),celebrityId);
+        if(rows.isEmpty())throw notFound();
+        return rows.getFirst();
+    }
+
+    @PatchMapping("/celebrities/{celebrityId}")
+    public CelebrityGroup editCelebrity(@PathVariable UUID celebrityId,@Valid @RequestBody CelebrityEdit request) {
+        try {
+            return transaction.execute(status -> {
+                // Preserve the master UUID and every linked event and item.
+                changed(jdbc.update("""
+                    UPDATE starcloset_celebrity
+                    SET display_name=btrim(regexp_replace(?, '[[:space:]]+', ' ', 'g'))
+                    WHERE id=?
+                    """,request.displayName(),celebrityId));
+                jdbc.update("""
+                    UPDATE starcloset_event_draft e SET celebrity=c.display_name
+                    FROM starcloset_celebrity c WHERE e.celebrity_id=c.id AND c.id=?
+                      AND e.celebrity IS DISTINCT FROM c.display_name
+                    """,celebrityId);
+                jdbc.update("""
+                    UPDATE starcloset_published_item p SET celebrity=c.display_name
+                    FROM starcloset_event_draft e JOIN starcloset_celebrity c ON c.id=e.celebrity_id
+                    WHERE p.event_id=e.id AND c.id=? AND p.celebrity IS DISTINCT FROM c.display_name
+                    """,celebrityId);
+                return celebrity(celebrityId);
+            });
+        } catch(DuplicateKeyException ex) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"A celebrity with this name already exists. Choose a different name; records are not merged.");
+        }
     }
 
     @GetMapping
