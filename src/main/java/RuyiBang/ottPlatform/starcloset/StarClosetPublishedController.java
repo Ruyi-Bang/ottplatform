@@ -142,7 +142,7 @@ public class StarClosetPublishedController {
               trim(both '-' from regexp_replace(m.normalized_name,'[^a-z0-9]+','-','g')) AS base_slug,
               count(DISTINCT p.event_id) AS event_count,count(*) AS item_count,max(p.published_at) AS latest,
               (array_agg(p.id ORDER BY p.published_at DESC,p.id DESC))[1] AS cover_id,
-              (array_agg(p.event_id ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,e.created_at DESC,p.published_at DESC,p.id DESC)
+              (array_agg(p.event_id ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,e.event_date DESC,e.created_at DESC,p.published_at DESC,p.id DESC)
                  FILTER (WHERE c.public_approved IS TRUE))[1] AS cover_event_id
             FROM starcloset_published_item p JOIN starcloset_event_draft e ON e.id=p.event_id
             JOIN starcloset_celebrity m ON m.id=e.celebrity_id
