@@ -55,6 +55,10 @@ public class StarClosetPublishedController {
     @SecurityRequirement(name="bearerAuth")
     public PublishedItem publish(@PathVariable UUID itemId,@Valid @RequestBody PublishRequest request) {
         return transaction.execute(status -> {
+            // Serialize publication with image replacement so the published snapshot cannot race a crop update.
+            var locked=jdbc.query("SELECT id FROM starcloset_item_draft WHERE id=? FOR UPDATE",
+                (rs,n)->rs.getObject(1,UUID.class),itemId);
+            if(locked.isEmpty())throw notFound();
             if(request.retailerMatch()!=null) {
                 RetailerMatch match=request.retailerMatch();
                 String evidence=match.evidence()==null?"":match.evidence().strip();

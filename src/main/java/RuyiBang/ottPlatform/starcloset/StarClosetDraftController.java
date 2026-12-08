@@ -49,7 +49,7 @@ public class StarClosetDraftController {
     public enum EventType { UNCLASSIFIED,MOVIE,SONG,PUBLIC_APPEARANCE,PHOTO_SHOOT,AWARDS,PROMOTION,SOCIAL_MEDIA,TV_SHOW,OTHER }
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
-        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights) {}
+        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights, boolean published) {}
     public record DraftDetail(DraftSummary event, List<DraftItem> items, String status, boolean coverAvailable, boolean coverApproved) {}
     public record CoverApproval(boolean approved) {}
     public record ProductMatch(@NotBlank @Size(max=2048) String retailerUrl,
@@ -185,7 +185,8 @@ public class StarClosetDraftController {
         var items=jdbc.query("""
             SELECT i.*,coalesce(s.source_url,e.source_url) AS item_source_url,
               coalesce(s.photo_credit,e.photo_credit) AS item_photo_credit,
-              coalesce(s.media_rights,e.media_rights) AS item_media_rights
+              coalesce(s.media_rights,e.media_rights) AS item_media_rights,
+              EXISTS (SELECT 1 FROM starcloset_published_item p WHERE p.id=i.id) AS published
             FROM starcloset_item_draft i JOIN starcloset_event_draft e ON e.id=i.event_id
               LEFT JOIN starcloset_source_photo s ON s.id=i.source_photo_id
             WHERE i.event_id=? ORDER BY i.created_at,i.id
@@ -197,7 +198,7 @@ public class StarClosetDraftController {
                     rs.getString("brand"),rs.getString("color"),rs.getString("notes"),
                     new CropRegion(rs.getInt("crop_x"),rs.getInt("crop_y"),rs.getInt("crop_width"),rs.getInt("crop_height")),
                     rs.getInt("image_width"),rs.getInt("image_height"),rs.getString("retailer_url"),
-                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"));
+                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"),rs.getBoolean("published"));
             },eventId);
         var covers=jdbc.query("SELECT public_approved FROM starcloset_event_cover WHERE event_id=?",
             (rs,n)->rs.getBoolean(1),eventId);
@@ -314,6 +315,69 @@ public class StarClosetDraftController {
                 FROM starcloset_item_draft i WHERE p.id=i.id AND i.id=?
                 """,itemId);
         });
+    }
+
+    public record ItemPhotoReplacement(
+        @NotBlank @Size(max=2048) String sourceUrl,
+        @NotBlank @Size(max=300) String photoCredit,
+        @NotBlank @Size(max=1000) String mediaRights,
+        boolean mediaPermissionConfirmed,
+        @NotNull @Valid CropRegion crop,
+        boolean publicationRightsConfirmed,
+        boolean editorialReviewConfirmed) {}
+
+    /** Replace the image for an existing item without changing its identity or editorial metadata. */
+    @PutMapping(value="/items/{itemId}/photo",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void replaceItemPhoto(@PathVariable UUID itemId,
+            @Valid @RequestPart("request") ItemPhotoReplacement request,
+            @RequestPart("image") MultipartFile photo) {
+        String url=normalizeSourceUrl(request.sourceUrl());
+        if(!request.mediaPermissionConfirmed())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to use the replacement photo");
+        if(!slots.tryAcquire())
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Image processing busy");
+        try {
+            BufferedImage source=decodeImage(photo);
+            EncodedJpeg output;
+            CropRegion region=request.crop();
+            try {
+                if(region.x()<0||region.y()<0||region.width()<1||region.height()<1||
+                    (long)region.x()+region.width()>source.getWidth()||
+                    (long)region.y()+region.height()>source.getHeight())
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Crop region lies outside the original image");
+                BufferedImage selected=source.getSubimage(region.x(),region.y(),region.width(),region.height());
+                try { output=compressJpeg(selected,1400,CROP_MAX_BYTES); }
+                finally { selected.flush(); }
+            } finally { source.flush(); }
+            byte[] picture=output.bytes(),thumb=thumbnail(picture);
+            transaction.executeWithoutResult(status->{
+                var rows=jdbc.query("SELECT event_id FROM starcloset_item_draft WHERE id=? FOR UPDATE",
+                    (rs,n)->rs.getObject(1,UUID.class),itemId);
+                if(rows.isEmpty())throw notFound();
+                UUID eventId=rows.getFirst();
+                boolean published=Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM starcloset_published_item WHERE id=?)",Boolean.class,itemId));
+                if(published&&(!request.publicationRightsConfirmed()||!request.editorialReviewConfirmed()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "This item is published. Confirm public display rights and review the replacement against the item details and retailer match, or unpublish it first.");
+                String imageKey=storage.store("items",itemId,"image",picture);
+                String thumbKey=storage.store("items",itemId,"thumbnail",thumb);
+                UUID photoId=UUID.randomUUID();
+                jdbc.update("INSERT INTO starcloset_source_photo(id,event_id,source_url,photo_credit,media_rights) VALUES (?,?,?,?,?)",
+                    photoId,eventId,url,request.photoCredit().strip(),request.mediaRights().strip());
+                changed(jdbc.update("""
+                    UPDATE starcloset_item_draft SET crop_x=?,crop_y=?,crop_width=?,crop_height=?,
+                        image_width=?,image_height=?,image_bytes=?,thumbnail_bytes=?,
+                        image_object_key=?,thumbnail_object_key=?,source_photo_id=? WHERE id=?
+                    """,region.x(),region.y(),region.width(),region.height(),output.width(),output.height(),
+                    picture,thumb,imageKey,thumbKey,photoId,itemId));
+                if(published)jdbc.update("""
+                    UPDATE starcloset_published_item SET image_width=?,image_height=?,source_url=?,photo_credit=?
+                    WHERE id=?
+                    """,output.width(),output.height(),url,request.photoCredit().strip(),itemId);
+            });
+        } finally { slots.release(); }
     }
 
     @PutMapping("/items/{itemId}/product-match")
