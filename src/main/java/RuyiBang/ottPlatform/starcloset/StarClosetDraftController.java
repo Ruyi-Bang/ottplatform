@@ -25,7 +25,7 @@ import java.util.concurrent.Semaphore;
 import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 
 /**
- * PostgreSQL-backed pilot catalog. Stores reviewed photo crops and compressed event covers, not original uploads.
+ * PostgreSQL-backed pilot catalog. Stores reviewed crops, compressed event covers and private reusable source JPEGs, not original uploads.
  * All routes are private to administrators. The PostgreSQL schema is provisioned externally.
  */
 @RestController
@@ -72,9 +72,11 @@ public class StarClosetDraftController {
             ExtractResponse extracted;
             byte[] coverPreview;
             byte[] coverThumbnail;
+            byte[] reusablePhoto;
             try {
                 coverPreview=compressJpeg(source,1800,PREVIEW_MAX_BYTES).bytes();
                 coverThumbnail=compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes();
+                reusablePhoto=compressJpeg(source,2400,900*1024).bytes();
                 extracted=cropItems(request,source);
             } finally { source.flush(); }
             List<byte[]> pictures = new ArrayList<>();
@@ -104,8 +106,7 @@ public class StarClosetDraftController {
                     if(celebrityId==null||!celebrityId.equals(identity[0])||!request.event().equals(identity[1])||!request.eventDate().equals(identity[2]))
                         throw new ResponseStatusException(HttpStatus.CONFLICT,"Selected event has changed. Reload and select it again.");
                 }
-                jdbc.update("INSERT INTO starcloset_source_photo(id,event_id,source_url,photo_credit,media_rights) VALUES (?,?,?,?,?)",
-                    photoId,targetId,sourceUrl,request.photoCredit(),request.mediaRights());
+                storeSourcePhoto(photoId,targetId,sourceUrl,request.photoCredit(),request.mediaRights(),reusablePhoto);
                 for (int i=0;i<extracted.items().size();i++) {
                     CroppedItem item=extracted.items().get(i);
                     CropRegion region=item.crop();
@@ -124,6 +125,136 @@ public class StarClosetDraftController {
             });
             return detail(targetId);
         } finally { slots.release(); }
+    }
+
+
+    private void storeSourcePhoto(UUID photoId,UUID eventId,String url,String credit,String rights,byte[] jpeg) {
+        String key=storage.store("sources",photoId,"preview",jpeg);
+        jdbc.update("""
+            INSERT INTO starcloset_source_photo(id,event_id,source_url,photo_credit,media_rights,preview_bytes,preview_object_key)
+            VALUES (?,?,?,?,?,?,?)
+            """,photoId,eventId,url,credit,rights,jpeg,key);
+    }
+
+    public record SavedPhoto(String id,String label,String sourceUrl,String photoCredit,String mediaRights) {}
+    public record SavedPhotoPreview(int sourceWidth,int sourceHeight,String mediaType,String imageBase64,
+        String revision,SavedPhoto photo) {}
+    private record SavedImage(SavedPhoto photo,byte[] bytes) {}
+    public record AppendItems(@NotBlank @Size(max=64) String revision,@AssertTrue boolean mediaPermissionConfirmed,
+        @NotNull @Size(min=1,max=8) List<@NotNull @Valid ItemSelection> items) {}
+
+    @GetMapping("/{eventId}/saved-photos")
+    public List<SavedPhoto> savedPhotos(@PathVariable UUID eventId) {
+        var rows=jdbc.query("""
+            SELECT id,source_url,photo_credit,media_rights FROM starcloset_source_photo
+            WHERE event_id=? AND (preview_bytes IS NOT NULL OR preview_object_key IS NOT NULL)
+            ORDER BY created_at,id
+            """,(rs,n)->new SavedPhoto(rs.getString("id"),"Saved photograph "+(n+1),rs.getString("source_url"),
+                rs.getString("photo_credit"),rs.getString("media_rights")),eventId);
+        var result=new ArrayList<>(rows);
+        result.addAll(jdbc.query("""
+            SELECT e.source_url,e.photo_credit,e.media_rights FROM starcloset_event_draft e
+            JOIN starcloset_event_cover c ON c.event_id=e.id WHERE e.id=?
+              AND (c.preview_bytes IS NOT NULL OR c.preview_object_key IS NOT NULL)
+            """,(rs,n)->new SavedPhoto("cover","Saved event cover",rs.getString(1),rs.getString(2),rs.getString(3)),eventId));
+        return result;
+    }
+
+    private SavedImage loadSavedImage(UUID eventId,String photoId,boolean lock) {
+        if("cover".equals(photoId)){
+            var rows=jdbc.query("""
+                SELECT e.source_url,e.photo_credit,e.media_rights,c.preview_object_key,c.preview_bytes
+                FROM starcloset_event_draft e JOIN starcloset_event_cover c ON c.event_id=e.id
+                WHERE e.id=?
+                """+(lock?" FOR UPDATE OF c":""),(rs,n)->new SavedImage(
+                    new SavedPhoto("cover","Saved event cover",rs.getString(1),rs.getString(2),rs.getString(3)),
+                    storage.read(rs.getString(4),rs.getBytes(5))),eventId);
+            if(rows.isEmpty())throw notFound();
+            return rows.getFirst();
+        }
+        UUID id;
+        try{id=UUID.fromString(photoId);}catch(IllegalArgumentException ex){throw notFound();}
+        var rows=jdbc.query("""
+            SELECT source_url,photo_credit,media_rights,preview_object_key,preview_bytes
+            FROM starcloset_source_photo WHERE event_id=? AND id=?
+              AND (preview_bytes IS NOT NULL OR preview_object_key IS NOT NULL)
+            """+(lock?" FOR UPDATE":""),(rs,n)->new SavedImage(
+                new SavedPhoto(photoId,"Saved photograph",rs.getString(1),rs.getString(2),rs.getString(3)),
+                storage.read(rs.getString(4),rs.getBytes(5))),eventId,id);
+        if(rows.isEmpty())throw notFound();
+        return rows.getFirst();
+    }
+
+    private static String photoRevision(byte[] bytes) {
+        try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
+        catch(java.security.NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}
+    }
+
+    private static BufferedImage decodeSavedPhoto(byte[] bytes) {
+        try {
+            BufferedImage image=ImageIO.read(new ByteArrayInputStream(bytes));
+            if(image==null)throw new IOException("Invalid stored image");
+            return image;
+        }catch(IOException ex){throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Saved photograph is unavailable");}
+    }
+
+    @GetMapping("/{eventId}/saved-photos/{photoId}/preview")
+    public SavedPhotoPreview savedPhotoPreview(@PathVariable UUID eventId,@PathVariable String photoId) {
+        SavedImage saved=loadSavedImage(eventId,photoId,false);
+        BufferedImage image=decodeSavedPhoto(saved.bytes());
+        try {
+            return new SavedPhotoPreview(image.getWidth(),image.getHeight(),"image/jpeg",
+                Base64.getEncoder().encodeToString(saved.bytes()),photoRevision(saved.bytes()),saved.photo());
+        } finally {image.flush();}
+    }
+
+    @PostMapping("/{eventId}/saved-photos/{photoId}/items")
+    @ResponseStatus(HttpStatus.CREATED)
+    public DraftDetail appendSavedItems(@PathVariable UUID eventId,@PathVariable String photoId,
+            @Valid @RequestBody AppendItems request) {
+        if(!request.mediaPermissionConfirmed())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to use the saved photograph");
+        if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Image processing busy");
+        try {
+            transaction.executeWithoutResult(status->{
+                var events=jdbc.query("SELECT e.*,0 AS item_count FROM starcloset_event_draft e WHERE id=? FOR UPDATE",
+                    (rs,n)->summary(rs),eventId);
+                if(events.isEmpty())throw notFound();
+                DraftSummary event=events.getFirst();
+                SavedImage saved=loadSavedImage(eventId,photoId,true);
+                if(!photoRevision(saved.bytes()).equals(request.revision()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"The saved photo changed. Reopen it before selecting items.");
+                SavedPhoto photo=saved.photo();
+                normalizeSourceUrl(photo.sourceUrl());
+                if(photo.photoCredit()==null||photo.photoCredit().isBlank()||photo.mediaRights()==null||photo.mediaRights().isBlank())
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Complete the source attribution and rights details before using the saved photo.");
+                BufferedImage image=decodeSavedPhoto(saved.bytes());
+                ExtractResponse extracted;
+                try {
+                    extracted=cropItems(new ExtractRequest(event.celebrity(),event.event(),event.eventDate(),
+                        photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),true,request.items()),image);
+                }finally{image.flush();}
+                UUID sourceId;
+                if("cover".equals(photoId)){
+                    // Freeze the cover and its current attribution independently of future cover changes.
+                    sourceId=UUID.randomUUID();
+                    storeSourcePhoto(sourceId,eventId,photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),saved.bytes());
+                }else sourceId=UUID.fromString(photoId);
+                for(CroppedItem item:extracted.items()){
+                    CropRegion region=item.crop();UUID itemId=UUID.randomUUID();
+                    byte[] picture=Base64.getDecoder().decode(item.imageBase64()),thumb=thumbnail(picture);
+                    String imageKey=storage.store("items",itemId,"image",picture);
+                    String thumbKey=storage.store("items",itemId,"thumbnail",thumb);
+                    jdbc.update("""
+                        INSERT INTO starcloset_item_draft(id,event_id,category,item_name,brand,color,notes,
+                          crop_x,crop_y,crop_width,crop_height,image_width,image_height,image_bytes,thumbnail_bytes,
+                          image_object_key,thumbnail_object_key,source_photo_id)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,itemId,eventId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
+                        region.x(),region.y(),region.width(),region.height(),item.imageWidth(),item.imageHeight(),picture,thumb,imageKey,thumbKey,sourceId);
+                }
+            });
+            return detail(eventId);
+        }finally{slots.release();}
     }
 
     public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID celebrityId) {}
@@ -395,12 +526,14 @@ public class StarClosetDraftController {
         try {
             BufferedImage source=decodeImage(photo);
             EncodedJpeg output;
+            byte[] reusablePhoto;
             CropRegion region=request.crop();
             try {
                 if(region.x()<0||region.y()<0||region.width()<1||region.height()<1||
                     (long)region.x()+region.width()>source.getWidth()||
                     (long)region.y()+region.height()>source.getHeight())
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Crop region lies outside the original image");
+                reusablePhoto=compressJpeg(source,2400,900*1024).bytes();
                 BufferedImage selected=source.getSubimage(region.x(),region.y(),region.width(),region.height());
                 try { output=compressJpeg(selected,1400,CROP_MAX_BYTES); }
                 finally { selected.flush(); }
@@ -419,8 +552,7 @@ public class StarClosetDraftController {
                 String imageKey=storage.store("items",itemId,"image",picture);
                 String thumbKey=storage.store("items",itemId,"thumbnail",thumb);
                 UUID photoId=UUID.randomUUID();
-                jdbc.update("INSERT INTO starcloset_source_photo(id,event_id,source_url,photo_credit,media_rights) VALUES (?,?,?,?,?)",
-                    photoId,eventId,url,request.photoCredit().strip(),request.mediaRights().strip());
+                storeSourcePhoto(photoId,eventId,url,request.photoCredit().strip(),request.mediaRights().strip(),reusablePhoto);
                 changed(jdbc.update("""
                     UPDATE starcloset_item_draft SET crop_x=?,crop_y=?,crop_width=?,crop_height=?,
                         image_width=?,image_height=?,image_bytes=?,thumbnail_bytes=?,
