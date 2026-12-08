@@ -45,10 +45,11 @@ public class StarClosetDraftController {
     }
 
     public record DraftSummary(UUID id, String celebrity, String event, LocalDate eventDate,
-        String sourceUrl, String photoCredit, String mediaRights, long itemCount, UUID celebrityId) {}
+        String sourceUrl, String photoCredit, String mediaRights, long itemCount, UUID celebrityId, EventType eventType) {}
+    public enum EventType { UNCLASSIFIED,MOVIE,SONG,PUBLIC_APPEARANCE,PHOTO_SHOOT,AWARDS,PROMOTION,SOCIAL_MEDIA,TV_SHOW,OTHER }
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
-        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath) {}
+        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights) {}
     public record DraftDetail(DraftSummary event, List<DraftItem> items, String status, boolean coverAvailable, boolean coverApproved) {}
     public record CoverApproval(boolean approved) {}
     public record ProductMatch(@NotBlank @Size(max=2048) String retailerUrl,
@@ -59,7 +60,8 @@ public class StarClosetDraftController {
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
-            @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId) {
+            @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId,
+             @RequestParam(required=false) UUID eventId,@RequestParam(defaultValue="UNCLASSIFIED") EventType eventType) {
         String sourceUrl=normalizeSourceUrl(request.sourceUrl());
         if (!request.mediaPermissionConfirmed()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "Confirm permission to use the photo");
@@ -81,15 +83,28 @@ public class StarClosetDraftController {
                 pictures.add(bytes);
                 thumbs.add(thumbnail(bytes));
             }
-            UUID eventId = UUID.randomUUID();
+            UUID targetId = eventId==null?UUID.randomUUID():eventId;
+             UUID photoId = UUID.randomUUID();
             transaction.executeWithoutResult(status -> {
-                CelebrityIdentity celebrity=resolveCelebrity(celebrityId,request.celebrity());
-                jdbc.update("""
-                    INSERT INTO starcloset_event_draft(id,celebrity_id,celebrity,event_name,event_date,source_url,photo_credit,media_rights)
-                    VALUES (?,?,?,?,?,?,?,?)
-                    """, eventId, celebrity.id(),celebrity.name(), request.event(), request.eventDate(), sourceUrl,
-                    request.photoCredit(), request.mediaRights());
-                storeCover(eventId,coverPreview,coverThumbnail);
+                if(eventId==null){
+                    CelebrityIdentity celebrity=resolveCelebrity(celebrityId,request.celebrity());
+                    int inserted=jdbc.update("""
+                        INSERT INTO starcloset_event_draft(id,celebrity_id,celebrity,event_name,event_date,source_url,photo_credit,media_rights,event_type)
+                        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                        """, targetId,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),sourceUrl,
+                        request.photoCredit(),request.mediaRights(),eventType.name());
+                    if(inserted==0)throw new ResponseStatusException(HttpStatus.CONFLICT,"An event with this name and date already exists for this celebrity. Select the existing event.");
+                    storeCover(targetId,coverPreview,coverThumbnail);
+                }else{
+                    var existing=jdbc.query("SELECT celebrity_id,event_name,event_date FROM starcloset_event_draft WHERE id=? FOR UPDATE",
+                        (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,LocalDate.class)},targetId);
+                    if(existing.isEmpty())throw notFound();
+                    var identity=existing.getFirst();
+                    if(celebrityId==null||!celebrityId.equals(identity[0])||!request.event().equals(identity[1])||!request.eventDate().equals(identity[2]))
+                        throw new ResponseStatusException(HttpStatus.CONFLICT,"Selected event has changed. Reload and select it again.");
+                }
+                jdbc.update("INSERT INTO starcloset_source_photo(id,event_id,source_url,photo_credit,media_rights) VALUES (?,?,?,?,?)",
+                    photoId,targetId,sourceUrl,request.photoCredit(),request.mediaRights());
                 for (int i=0;i<extracted.items().size();i++) {
                     CroppedItem item=extracted.items().get(i);
                     CropRegion region=item.crop();
@@ -100,13 +115,13 @@ public class StarClosetDraftController {
                     jdbc.update("""
                         INSERT INTO starcloset_item_draft(id,event_id,category,item_name,brand,color,notes,
                           crop_x,crop_y,crop_width,crop_height,image_width,image_height,image_bytes,thumbnail_bytes,
-                          image_object_key,thumbnail_object_key)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        """,itemId,eventId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
-                        region.x(),region.y(),region.width(),region.height(),item.imageWidth(),item.imageHeight(),picture,thumb,imageKey,thumbKey);
+                          image_object_key,thumbnail_object_key,source_photo_id)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,itemId,targetId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
+                        region.x(),region.y(),region.width(),region.height(),item.imageWidth(),item.imageHeight(),picture,thumb,imageKey,thumbKey,photoId);
                 }
             });
-            return detail(eventId);
+            return detail(targetId);
         } finally { slots.release(); }
     }
 
@@ -168,9 +183,12 @@ public class StarClosetDraftController {
             """,(rs,n)->summary(rs),eventId);
         if(events.isEmpty()) throw notFound();
         var items=jdbc.query("""
-            SELECT id,category,item_name,brand,color,notes,crop_x,crop_y,crop_width,crop_height,
-              image_width,image_height,retailer_url,match_type,match_evidence
-            FROM starcloset_item_draft WHERE event_id=? ORDER BY created_at,id
+            SELECT i.*,coalesce(s.source_url,e.source_url) AS item_source_url,
+              coalesce(s.photo_credit,e.photo_credit) AS item_photo_credit,
+              coalesce(s.media_rights,e.media_rights) AS item_media_rights
+            FROM starcloset_item_draft i JOIN starcloset_event_draft e ON e.id=i.event_id
+              LEFT JOIN starcloset_source_photo s ON s.id=i.source_photo_id
+            WHERE i.event_id=? ORDER BY i.created_at,i.id
             """,(rs,n)->{
                 UUID id=rs.getObject("id",UUID.class);
                 String match=rs.getString("match_type");
@@ -179,7 +197,7 @@ public class StarClosetDraftController {
                     rs.getString("brand"),rs.getString("color"),rs.getString("notes"),
                     new CropRegion(rs.getInt("crop_x"),rs.getInt("crop_y"),rs.getInt("crop_width"),rs.getInt("crop_height")),
                     rs.getInt("image_width"),rs.getInt("image_height"),rs.getString("retailer_url"),
-                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail");
+                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"));
             },eventId);
         var covers=jdbc.query("SELECT public_approved FROM starcloset_event_cover WHERE event_id=?",
             (rs,n)->rs.getBoolean(1),eventId);
@@ -193,7 +211,7 @@ public class StarClosetDraftController {
         @NotBlank @Size(max=2048) String sourceUrl,
         @NotBlank @Size(max=300) String photoCredit,
         @NotBlank @Size(max=1000) String mediaRights,
-        @AssertTrue boolean mediaPermissionConfirmed,UUID celebrityId) {}
+        @AssertTrue boolean mediaPermissionConfirmed,UUID celebrityId,EventType eventType) {}
 
     @PatchMapping("/{eventId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -203,16 +221,18 @@ public class StarClosetDraftController {
             CelebrityIdentity celebrity=resolveCelebrity(request.celebrityId(),request.celebrity());
             changed(jdbc.update("""
                 UPDATE starcloset_event_draft SET celebrity_id=?,celebrity=?,event_name=?,event_date=?,
-                  source_url=?,photo_credit=?,media_rights=? WHERE id=?
+                  source_url=?,photo_credit=?,media_rights=?,event_type=coalesce(?,event_type) WHERE id=?
                 """,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),
-                url,request.photoCredit().strip(),request.mediaRights().strip(),eventId));
+                url,request.photoCredit().strip(),request.mediaRights().strip(),request.eventType()==null?null:request.eventType().name(),eventId));
             // A changed event attribution or rights record requires renewed cover approval.
             jdbc.update("UPDATE starcloset_event_cover SET public_approved=false,updated_at=now() WHERE event_id=?",eventId);
             // Refresh existing published rows only; never publish an unpublished draft.
             jdbc.update("""
                 UPDATE starcloset_published_item p SET celebrity=e.celebrity,event_name=e.event_name,
-                  event_date=e.event_date,source_url=e.source_url,photo_credit=e.photo_credit
-                FROM starcloset_event_draft e WHERE p.event_id=e.id AND e.id=?
+                  event_date=e.event_date,source_url=coalesce(s.source_url,e.source_url),photo_credit=coalesce(s.photo_credit,e.photo_credit)
+                FROM starcloset_event_draft e JOIN starcloset_item_draft i ON i.event_id=e.id
+                LEFT JOIN starcloset_source_photo s ON s.id=i.source_photo_id
+                WHERE p.id=i.id AND p.event_id=e.id AND e.id=?
                 """,eventId);
         });
     }
@@ -341,7 +361,7 @@ public class StarClosetDraftController {
     private static DraftSummary summary(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new DraftSummary(rs.getObject("id",UUID.class),rs.getString("celebrity"),rs.getString("event_name"),
             rs.getObject("event_date",LocalDate.class),rs.getString("source_url"),rs.getString("photo_credit"),
-            rs.getString("media_rights"),rs.getLong("item_count"),rs.getObject("celebrity_id",UUID.class));
+            rs.getString("media_rights"),rs.getLong("item_count"),rs.getObject("celebrity_id",UUID.class),EventType.valueOf(rs.getString("event_type")));
     }
 
     static byte[] thumbnail(byte[] jpeg) {

@@ -69,9 +69,10 @@ public class StarClosetPublishedController {
             int changed=jdbc.update("""
                 INSERT INTO starcloset_published_item(id,event_id,celebrity,event_name,event_date,
                   source_url,photo_credit,category,item_name,brand,color,description,image_width,image_height)
-                SELECT i.id,e.id,e.celebrity,e.event_name,e.event_date,e.source_url,e.photo_credit,
+                SELECT i.id,e.id,e.celebrity,e.event_name,e.event_date,coalesce(s.source_url,e.source_url),coalesce(s.photo_credit,e.photo_credit),
                   i.category,i.item_name,i.brand,i.color,?,i.image_width,i.image_height
-                FROM starcloset_item_draft i JOIN starcloset_event_draft e ON e.id=i.event_id WHERE i.id=?
+                FROM starcloset_item_draft i JOIN starcloset_event_draft e ON e.id=i.event_id
+                LEFT JOIN starcloset_source_photo s ON s.id=i.source_photo_id WHERE i.id=?
                 ON CONFLICT(id) DO UPDATE SET celebrity=EXCLUDED.celebrity,event_name=EXCLUDED.event_name,
                   event_date=EXCLUDED.event_date,source_url=EXCLUDED.source_url,photo_credit=EXCLUDED.photo_credit,
                   category=EXCLUDED.category,item_name=EXCLUDED.item_name,brand=EXCLUDED.brand,
