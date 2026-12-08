@@ -38,21 +38,52 @@ public class StarClosetImageStorage {
         @Value("${STARCLOSET_STORAGE_BUCKET:starcloset-images}") String bucket,
         @Value("${STARCLOSET_STORAGE_ACCESS_KEY:}") String accessKey,
         @Value("${STARCLOSET_STORAGE_SECRET_KEY:}") String secretKey) {
-        this.bucket=bucket;
+        this.bucket=cleanEnv(bucket);
         if(!enabled){client=null;return;}
-        if(endpoint.isBlank()||accessKey.isBlank()||secretKey.isBlank()||bucket.isBlank())
+        endpoint=cleanEnv(endpoint);
+        region=cleanEnv(region);
+        accessKey=cleanEnv(accessKey);
+        secretKey=cleanEnv(secretKey);
+        if(endpoint.isBlank()||accessKey.isBlank()||secretKey.isBlank()||this.bucket.isBlank())
             throw new IllegalStateException("StarCloset storage configuration is incomplete");
         URI uri=URI.create(endpoint);
         if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null)
             throw new IllegalStateException("Storage endpoint must use HTTPS");
+        final String configuredKey=accessKey;
+        final String fingerprint=digest(configuredKey.getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0,12);
+        log.info("StarCloset S3 configuration: endpointHost={}, region={}, bucket={}, keyFingerprint={}, keyFormatValid={}, secretFormatValid={}",
+            uri.getHost(),region,this.bucket,fingerprint,configuredKey.matches("nak_live_[0-9a-fA-F]{32}"),secretKey.startsWith("nsk_live_"));
         client=S3Client.builder().endpointOverride(uri).region(Region.of(region))
-            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey,secretKey)))
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(configuredKey,secretKey)))
+            .forcePathStyle(true)
             .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
             .httpClientBuilder(UrlConnectionHttpClient.builder()
                 .connectionTimeout(Duration.ofSeconds(5)).socketTimeout(Duration.ofSeconds(12)))
             .overrideConfiguration(ClientOverrideConfiguration.builder()
-                .apiCallTimeout(Duration.ofSeconds(20)).apiCallAttemptTimeout(Duration.ofSeconds(14)).build())
+                .apiCallTimeout(Duration.ofSeconds(20)).apiCallAttemptTimeout(Duration.ofSeconds(14))
+                .addExecutionInterceptor(new software.amazon.awssdk.core.interceptor.ExecutionInterceptor(){
+                    @Override public void beforeTransmission(
+                        software.amazon.awssdk.core.interceptor.Context.BeforeTransmission context,
+                        software.amazon.awssdk.core.interceptor.ExecutionAttributes attributes){
+                        var request=context.httpRequest();
+                        String authorization=request.firstMatchingHeader("Authorization").orElse("");
+                        int start=authorization.indexOf("Credential=");
+                        int end=start<0?-1:authorization.indexOf('/',start+11);
+                        boolean correctKey=end>start+11&&configuredKey.equals(authorization.substring(start+11,end));
+                        log.debug("StarCloset S3 request: host={}, configuredKeyUsed={}",request.host(),correctKey);
+                        if(!correctKey||!uri.getHost().equalsIgnoreCase(request.host()))
+                            log.warn("StarCloset S3 signing check: host={}, expectedHost={}, configuredKeyUsed={}",
+                                request.host(),uri.getHost(),correctKey);
+                    }
+                }).build())
             .build();
+    }
+    private static String cleanEnv(String value){
+        String cleaned=value==null?"":value.strip();
+        if(cleaned.length()>=2&&((cleaned.startsWith("\"")&&cleaned.endsWith("\""))||
+            (cleaned.startsWith("'")&&cleaned.endsWith("'"))))
+            cleaned=cleaned.substring(1,cleaned.length()-1).strip();
+        return cleaned;
     }
     public boolean enabled(){return client!=null;}
     private static String digest(byte[] bytes){
