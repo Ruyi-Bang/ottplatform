@@ -238,11 +238,31 @@ public class StarClosetManualController {
         }
     }
 
+    // Encode copied path/query characters that browsers accept but java.net.URI rejects.
+    // Never rewrite the authority, decode existing escapes, or turn a fragment into a path.
+    static String escapeHttpsTail(String value) {
+        if(!value.regionMatches(true,0,"https://",0,8))return value;
+        int start=8;
+        while(start<value.length()&&"/?#".indexOf(value.charAt(start))<0)start++;
+        StringBuilder out=new StringBuilder(value.substring(0,start));
+        for(int i=start;i<value.length();){
+            int cp=value.codePointAt(i);i+=Character.charCount(cp);
+            if(Character.isISOControl(cp)||cp=='\\')throw new IllegalArgumentException("Invalid control or backslash");
+            if(cp<128&&(Character.isLetterOrDigit(cp)||"-._~:/?#@!    static URI validateHttps(String input) {'()*+,;=%".indexOf(cp)>=0)){
+                out.appendCodePoint(cp);
+            }else{
+                byte[] bytes=new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
+                for(byte b:bytes)out.append('%').append(java.util.HexFormat.of().withUpperCase().toHexDigits(b));
+            }
+        }
+        return out.toString();
+    }
+
     static URI validateHttps(String input) {
         if(input==null||input.isBlank())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Source or product URL is required. Enter a public https:// web address.");
         URI uri;
-        try {uri=URI.create(input.strip());}
+        try {uri=URI.create(escapeHttpsTail(input.strip()));}
         catch(IllegalArgumentException ex){
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid URL format. Paste a complete HTTPS link without spaces or unsupported characters.");
         }
@@ -261,6 +281,8 @@ public class StarClosetManualController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Use a public website domain, not a local or numeric network address.");
         if(uri.getPort()!=-1&&uri.getPort()!=443)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Use the standard HTTPS port (443).");
+        if(uri.toASCIIString().length()>2048)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"The encoded URL exceeds 2048 characters. Use a shorter public link.");
         return uri;
     }
 
