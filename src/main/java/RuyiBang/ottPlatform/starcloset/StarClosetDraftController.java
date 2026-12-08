@@ -34,10 +34,12 @@ import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 @Tag(name = "StarCloset catalog drafts")
 public class StarClosetDraftController {
     private final JdbcTemplate jdbc;
+    private final StarClosetImageStorage storage;
     private final TransactionTemplate transaction;
     private final Semaphore slots = new Semaphore(1);
 
-    public StarClosetDraftController(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+    public StarClosetDraftController(JdbcTemplate jdbc, PlatformTransactionManager manager, StarClosetImageStorage storage) {
+        this.storage=storage;
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(manager);
     }
@@ -68,8 +70,8 @@ public class StarClosetDraftController {
             byte[] coverPreview;
             byte[] coverThumbnail;
             try {
-                coverPreview=compressJpeg(source,1400,PREVIEW_MAX_BYTES).bytes();
-                coverThumbnail=compressJpeg(source,256,THUMBNAIL_MAX_BYTES).bytes();
+                coverPreview=compressJpeg(source,1800,PREVIEW_MAX_BYTES).bytes();
+                coverThumbnail=compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes();
                 extracted=cropItems(request,source);
             } finally { source.flush(); }
             List<byte[]> pictures = new ArrayList<>();
@@ -91,12 +93,17 @@ public class StarClosetDraftController {
                 for (int i=0;i<extracted.items().size();i++) {
                     CroppedItem item=extracted.items().get(i);
                     CropRegion region=item.crop();
+                    UUID itemId=UUID.randomUUID();
+                    byte[] picture=pictures.get(i),thumb=thumbs.get(i);
+                    String imageKey=storage.store("items",itemId,"image",picture);
+                    String thumbKey=storage.store("items",itemId,"thumbnail",thumb);
                     jdbc.update("""
                         INSERT INTO starcloset_item_draft(id,event_id,category,item_name,brand,color,notes,
-                          crop_x,crop_y,crop_width,crop_height,image_width,image_height,image_bytes,thumbnail_bytes)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        """, UUID.randomUUID(),eventId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
-                        region.x(),region.y(),region.width(),region.height(),item.imageWidth(),item.imageHeight(),pictures.get(i),thumbs.get(i));
+                          crop_x,crop_y,crop_width,crop_height,image_width,image_height,image_bytes,thumbnail_bytes,
+                          image_object_key,thumbnail_object_key)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,itemId,eventId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
+                        region.x(),region.y(),region.width(),region.height(),item.imageWidth(),item.imageHeight(),picture,thumb,imageKey,thumbKey);
                 }
             });
             return detail(eventId);
@@ -225,12 +232,16 @@ public class StarClosetDraftController {
     }
 
     private void storeCover(UUID eventId,byte[] preview,byte[] thumb) {
+        String previewKey=storage.store("events",eventId,"cover",preview);
+        String thumbnailKey=storage.store("events",eventId,"thumbnail",thumb);
         jdbc.update("""
-            INSERT INTO starcloset_event_cover(event_id,preview_bytes,thumbnail_bytes,public_approved)
-            VALUES (?,?,?,false)
+            INSERT INTO starcloset_event_cover(event_id,preview_bytes,thumbnail_bytes,public_approved,
+              preview_object_key,thumbnail_object_key)
+            VALUES (?,?,?,false,?,?)
             ON CONFLICT(event_id) DO UPDATE SET preview_bytes=EXCLUDED.preview_bytes,
-                thumbnail_bytes=EXCLUDED.thumbnail_bytes,public_approved=false,updated_at=now()
-            """,eventId,preview,thumb);
+                thumbnail_bytes=EXCLUDED.thumbnail_bytes,public_approved=false,updated_at=now(),
+                preview_object_key=EXCLUDED.preview_object_key,thumbnail_object_key=EXCLUDED.thumbnail_object_key
+            """,eventId,preview,thumb,previewKey,thumbnailKey);
     }
 
     @PutMapping(value="/{eventId}/cover",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -242,8 +253,8 @@ public class StarClosetDraftController {
         try {
             BufferedImage source=decodeImage(photo);
             try {
-                byte[] preview=compressJpeg(source,1400,PREVIEW_MAX_BYTES).bytes();
-                byte[] thumb=compressJpeg(source,256,THUMBNAIL_MAX_BYTES).bytes();
+                byte[] preview=compressJpeg(source,1800,PREVIEW_MAX_BYTES).bytes();
+                byte[] thumb=compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes();
                 transaction.executeWithoutResult(status->{
                     var ids=jdbc.query("SELECT id FROM starcloset_event_draft WHERE id=? FOR UPDATE",(rs,n)->rs.getObject(1,UUID.class),eventId);
                     if(ids.isEmpty())throw notFound();
@@ -261,7 +272,7 @@ public class StarClosetDraftController {
 
     @GetMapping(value="/{eventId}/cover",produces=MediaType.IMAGE_JPEG_VALUE)
     public ResponseEntity<byte[]> cover(@PathVariable UUID eventId) {
-        var rows=jdbc.query("SELECT preview_bytes FROM starcloset_event_cover WHERE event_id=?",(rs,n)->rs.getBytes(1),eventId);
+        var rows=jdbc.query("SELECT preview_bytes,preview_object_key FROM starcloset_event_cover WHERE event_id=?",(rs,n)->storage.read(rs.getString(2),rs.getBytes(1)),eventId);
         if(rows.isEmpty())throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
             .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());
@@ -302,9 +313,9 @@ public class StarClosetDraftController {
 
     private ResponseEntity<byte[]> picture(UUID id,boolean thumbnail) {
         // Fixed column selection, not user-controlled SQL.
-        String sql=thumbnail?"SELECT thumbnail_bytes FROM starcloset_item_draft WHERE id=?":
-            "SELECT image_bytes FROM starcloset_item_draft WHERE id=?";
-        List<byte[]> rows=jdbc.query(sql,(rs,n)->rs.getBytes(1),id);
+        String sql=thumbnail?"SELECT thumbnail_bytes,thumbnail_object_key FROM starcloset_item_draft WHERE id=?":
+            "SELECT image_bytes,image_object_key FROM starcloset_item_draft WHERE id=?";
+        List<byte[]> rows=jdbc.query(sql,(rs,n)->storage.read(rs.getString(2),rs.getBytes(1)),id);
         if(rows.isEmpty()) throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
             .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());
@@ -338,7 +349,7 @@ public class StarClosetDraftController {
             BufferedImage input=ImageIO.read(new ByteArrayInputStream(jpeg));
             if(input==null) throw new IOException("Invalid crop");
             try {
-                return compressJpeg(input, 256, THUMBNAIL_MAX_BYTES).bytes();
+                return compressJpeg(input, 480, THUMBNAIL_MAX_BYTES).bytes();
             } finally { input.flush(); }
         } catch(IOException ex) {throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,"Thumbnail generation failed");}
     }

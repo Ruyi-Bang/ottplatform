@@ -24,9 +24,11 @@ import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 @Tag(name="StarCloset publication")
 public class StarClosetPublishedController {
     private final JdbcTemplate jdbc;
+    private final StarClosetImageStorage storage;
     private final TransactionTemplate transaction;
 
-    public StarClosetPublishedController(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+    public StarClosetPublishedController(JdbcTemplate jdbc, PlatformTransactionManager manager, StarClosetImageStorage storage) {
+        this.storage=storage;
         this.jdbc=jdbc;
         this.transaction=new TransactionTemplate(manager);
     }
@@ -164,9 +166,10 @@ public class StarClosetPublishedController {
 
     private ResponseEntity<byte[]> coverPicture(UUID eventId,boolean thumbnail) {
         String column=thumbnail?"thumbnail_bytes":"preview_bytes";
-        var rows=jdbc.query("SELECT c."+column+" FROM starcloset_event_cover c WHERE c.event_id=? AND c.public_approved IS TRUE "
+        String key=thumbnail?"thumbnail_object_key":"preview_object_key";
+        var rows=jdbc.query("SELECT c."+column+",c."+key+" FROM starcloset_event_cover c WHERE c.event_id=? AND c.public_approved IS TRUE "
             +"AND EXISTS (SELECT 1 FROM starcloset_published_item p WHERE p.event_id=c.event_id)",
-            (rs,n)->rs.getBytes(1),eventId);
+            (rs,n)->storage.read(rs.getString(2),rs.getBytes(1)),eventId);
         if(rows.isEmpty())throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
             .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());
@@ -199,9 +202,9 @@ public class StarClosetPublishedController {
 
     private ResponseEntity<byte[]> picture(UUID id,boolean small) {
         String sql=small?
-            "SELECT i.thumbnail_bytes FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?":
-            "SELECT i.image_bytes FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?";
-        var rows=jdbc.query(sql,(rs,n)->rs.getBytes(1),id);
+            "SELECT i.thumbnail_bytes,i.thumbnail_object_key FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?":
+            "SELECT i.image_bytes,i.image_object_key FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?";
+        var rows=jdbc.query(sql,(rs,n)->storage.read(rs.getString(2),rs.getBytes(1)),id);
         if(rows.isEmpty()) throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
             .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());

@@ -42,9 +42,10 @@ import java.util.concurrent.Semaphore;
 @SecurityRequirement(name = "bearerAuth")
 @Tag(name = "StarCloset manual catalog", description = "Manual event and apparel photo editor; no AI")
 public class StarClosetManualController {
-    static final int CROP_MAX_BYTES = 160 * 1024;
-    static final int THUMBNAIL_MAX_BYTES = 24 * 1024;
-    static final int PREVIEW_MAX_BYTES = 300 * 1024;
+    static final int CROP_MAX_BYTES = 350 * 1024;
+    static final int THUMBNAIL_MAX_BYTES = 80 * 1024;
+    static final int COVER_THUMBNAIL_MAX_BYTES = 100 * 1024;
+    static final int PREVIEW_MAX_BYTES = 600 * 1024;
     private final Semaphore slots = new Semaphore(2);
     private final AffiliateLinkProvider affiliateProvider = new AffiliatePreviewService();
 
@@ -74,7 +75,7 @@ public class StarClosetManualController {
         try {
             BufferedImage source = decodeImage(image);
             try {
-                EncodedJpeg preview = compressJpeg(source, 1400, PREVIEW_MAX_BYTES);
+                EncodedJpeg preview = compressJpeg(source, 1800, PREVIEW_MAX_BYTES);
                 return new PhotoPreview(source.getWidth(), source.getHeight(), "image/jpeg",
                     Base64.getEncoder().encodeToString(preview.bytes()));
             } finally { source.flush(); }
@@ -142,7 +143,7 @@ public class StarClosetManualController {
                 (long) region.y() + region.height() > source.getHeight())
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Crop region lies outside the original image");
             BufferedImage selected = source.getSubimage(region.x(), region.y(), region.width(), region.height());
-            EncodedJpeg output = compressJpeg(selected, 1024, CROP_MAX_BYTES);
+            EncodedJpeg output = compressJpeg(selected, 1400, CROP_MAX_BYTES);
             totalBytes += output.bytes().length;
             if (totalBytes > 4L * 1024 * 1024)
                 throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Combined cropped images exceed 4 MB");
@@ -162,7 +163,7 @@ public class StarClosetManualController {
         double scale = Math.min(1.0, (double) maxDimension / Math.max(source.getWidth(), source.getHeight()));
         int width = Math.max(1, (int) Math.round(source.getWidth() * scale));
         int height = Math.max(1, (int) Math.round(source.getHeight() * scale));
-        final float[] qualities = {0.90f, 0.82f, 0.74f, 0.65f, 0.55f, 0.45f};
+        final float[] qualities = {0.94f, 0.90f, 0.85f, 0.78f, 0.70f, 0.60f, 0.50f};
         try {
             for (int pass = 0; pass < 12; pass++) {
                 BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);

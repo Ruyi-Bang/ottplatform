@@ -26,6 +26,8 @@ dependencies {
     implementation("org.springframework.ai:spring-ai-starter-model-openai")
     implementation("org.springframework.boot:spring-boot-starter-webflux")
     implementation("com.maxmind.geoip2:geoip2:4.1.0")
+    implementation("software.amazon.awssdk:s3:2.25.60")
+    implementation("software.amazon.awssdk:url-connection-client:2.25.60")
     runtimeOnly("org.postgresql:postgresql")
 
     compileOnly("org.projectlombok:lombok")
