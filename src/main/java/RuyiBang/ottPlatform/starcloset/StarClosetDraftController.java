@@ -97,9 +97,16 @@ public class StarClosetDraftController {
                         request.photoCredit(),request.mediaRights(),eventType.name());
                     if(inserted==0)throw new ResponseStatusException(HttpStatus.CONFLICT,"An event with this name and date already exists for this celebrity. Select the existing event.");
                     storeCover(targetId,coverPreview,coverThumbnail);
-                    // Each newly uploaded event becomes the next preferred celebrity cover.
-                    // Public queries still require cover approval and a published item.
-                    jdbc.update("UPDATE starcloset_celebrity SET preferred_cover_event_id=? WHERE id=?",targetId,celebrity.id());
+                    // A new most-recent event restores automatic date-based cover selection.
+                    // Historical uploads never displace a more recent event or manual preference.
+                    jdbc.update("""
+                        UPDATE starcloset_celebrity m SET preferred_cover_event_id=NULL
+                        WHERE m.id=? AND m.preferred_cover_event_id IS NOT NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM starcloset_event_draft e
+                            WHERE e.celebrity_id=m.id AND e.event_date>?
+                          )
+                        """,celebrity.id(),request.eventDate());
                 }else{
                     var existing=jdbc.query("SELECT celebrity_id,event_name,event_date FROM starcloset_event_draft WHERE id=? FOR UPDATE",
                         (rs,n)->new Object[]{rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,LocalDate.class)},targetId);
@@ -332,7 +339,7 @@ public class StarClosetDraftController {
               c.public_approved AND EXISTS(SELECT 1 FROM starcloset_published_item p WHERE p.event_id=e.id) AS eligible
             FROM starcloset_event_draft e JOIN starcloset_event_cover c ON c.event_id=e.id
             WHERE e.celebrity_id=?
-            ORDER BY e.created_at DESC,e.id
+            ORDER BY e.event_date DESC,e.created_at DESC,e.id
             """,(rs,n)->new CelebrityCoverOption(rs.getObject(1,UUID.class),rs.getString(2),rs.getObject(3,LocalDate.class),rs.getBoolean(4)),celebrityId);
         var effective=jdbc.query("""
             SELECT p.event_id FROM starcloset_published_item p
@@ -340,7 +347,7 @@ public class StarClosetDraftController {
             JOIN starcloset_celebrity m ON m.id=e.celebrity_id
             JOIN starcloset_event_cover c ON c.event_id=e.id AND c.public_approved IS TRUE
             WHERE m.id=?
-            ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,e.created_at DESC,p.published_at DESC,p.id DESC LIMIT 1
+            ORDER BY (p.event_id=m.preferred_cover_event_id) DESC NULLS LAST,e.event_date DESC,e.created_at DESC,p.published_at DESC,p.id DESC LIMIT 1
             """,(rs,n)->rs.getObject(1,UUID.class),celebrityId);
         return new CelebrityCoverSettings(preferred,effective.isEmpty()?null:effective.getFirst(),covers);
     }
