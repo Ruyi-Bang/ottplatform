@@ -248,7 +248,7 @@ public class StarClosetManualController {
         for(int i=start;i<value.length();){
             int cp=value.codePointAt(i);i+=Character.charCount(cp);
             if(Character.isISOControl(cp)||cp=='\\')throw new IllegalArgumentException("Invalid control or backslash");
-            if(cp<128&&(Character.isLetterOrDigit(cp)||"-._~:/?#@!    static URI validateHttps(String input) {'()*+,;=%".indexOf(cp)>=0)){
+            if(cp<128&&(Character.isLetterOrDigit(cp)||"-._~:/?#@!$&'()*+,;=%".indexOf(cp)>=0)){
                 out.appendCodePoint(cp);
             }else{
                 byte[] bytes=new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
