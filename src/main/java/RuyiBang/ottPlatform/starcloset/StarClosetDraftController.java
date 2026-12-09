@@ -684,6 +684,79 @@ public class StarClosetDraftController {
         boolean publicationRightsConfirmed,
         boolean editorialReviewConfirmed) {}
 
+    public record OriginalPhotoLink(UUID eventId,UUID photoId) {}
+    public record ItemRecrop(@NotNull UUID photoId,@NotBlank @Pattern(regexp="[a-f0-9]{64}") String revision,
+        @NotNull @Valid CropRegion crop,@AssertTrue boolean mediaPermissionConfirmed,
+        boolean publicationRightsConfirmed,boolean editorialReviewConfirmed) {}
+
+    private OriginalPhotoLink originalPhotoLink(UUID itemId,boolean lock){
+        var rows=jdbc.query("SELECT event_id,source_photo_id FROM starcloset_item_draft WHERE id=?"+(lock?" FOR UPDATE":""),
+            (rs,n)->new OriginalPhotoLink(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class)),itemId);
+        if(rows.isEmpty())throw notFound();
+        var link=rows.getFirst();
+        if(link.photoId()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+            "This older item has no linked source photograph. Open its original source link or upload an authorized copy.");
+        return link;
+    }
+
+    /** Return the exact private reusable source, never guess from the event cover. */
+    @GetMapping("/items/{itemId}/source-photo/preview")
+    public ResponseEntity<SavedPhotoPreview> originalPhotoPreview(@PathVariable UUID itemId){
+        var link=originalPhotoLink(itemId,false);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(savedPhotoPreview(link.eventId(),link.photoId().toString()));
+    }
+
+    /** Recrop the linked source without uploading or creating another source photograph. */
+    @PutMapping("/items/{itemId}/recrop")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void recropItem(@PathVariable UUID itemId,@Valid @RequestBody ItemRecrop request){
+        if(!request.mediaPermissionConfirmed())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to recrop the saved photograph.");
+        if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Image processing busy");
+        try{
+            transaction.executeWithoutResult(status->{
+                var link=originalPhotoLink(itemId,true);
+                if(!link.photoId().equals(request.photoId()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"The item's source changed. Reload the original photograph.");
+                var saved=loadSavedImage(link.eventId(),link.photoId().toString(),true);
+                if(!photoRevision(saved.bytes()).equals(request.revision()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"The saved photograph changed. Reload it before recropping.");
+                var photo=saved.photo();
+                String url=normalizeSourceUrl(photo.sourceUrl());
+                if(photo.photoCredit()==null||photo.photoCredit().isBlank()||photo.mediaRights()==null||photo.mediaRights().isBlank())
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"The saved photograph needs attribution and rights details.");
+                boolean published=Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM starcloset_published_item WHERE id=?)",Boolean.class,itemId));
+                if(published&&(!request.publicationRightsConfirmed()||!request.editorialReviewConfirmed()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"Confirm public display rights and review the crop against the existing item and retailer match.");
+                CropRegion region=request.crop();
+                BufferedImage source=decodeSavedPhoto(saved.bytes());
+                EncodedJpeg output;byte[] thumb;
+                try{
+                    if(region.x()<0||region.y()<0||region.width()<1||region.height()<1||
+                        (long)region.x()+region.width()>source.getWidth()||(long)region.y()+region.height()>source.getHeight())
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Crop region lies outside the saved image");
+                    BufferedImage selected=extractSelection(source,region);
+                    try{output=compressJpeg(selected,1400,CROP_MAX_BYTES);
+                        thumb=compressJpeg(selected,Math.min(480,Math.max(output.width(),output.height())),THUMBNAIL_MAX_BYTES).bytes();}
+                    finally{selected.flush();}
+                }finally{source.flush();}
+                byte[] picture=output.bytes();
+                String imageKey=storage.store("items",itemId,"image",picture);
+                String thumbKey=storage.store("items",itemId,"thumbnail",thumb);
+                changed(jdbc.update("""
+                    UPDATE starcloset_item_draft SET crop_x=?,crop_y=?,crop_width=?,crop_height=?,
+                        image_width=?,image_height=?,image_bytes=?,thumbnail_bytes=?,
+                        image_object_key=?,thumbnail_object_key=?,metadata_only=false WHERE id=?
+                    """,region.x(),region.y(),region.width(),region.height(),output.width(),output.height(),
+                    picture,thumb,imageKey,thumbKey,itemId));
+                if(published)jdbc.update("""
+                    UPDATE starcloset_published_item SET image_width=?,image_height=?,source_url=?,photo_credit=? WHERE id=?
+                    """,output.width(),output.height(),url,photo.photoCredit(),itemId);
+            });
+        }finally{slots.release();}
+    }
+
     /** Replace the image for an existing item without changing its identity or editorial metadata. */
     @PutMapping(value="/items/{itemId}/photo",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.NO_CONTENT)
