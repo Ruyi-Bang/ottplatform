@@ -20,6 +20,7 @@ import java.util.*;
 public class AiOrchestrationService {
     public enum Provider { GEMINI, GROQ, OPENROUTER, OPENAI, ANTHROPIC, BRAVE, CLOUDFLARE }
     public enum Capability { VISION, TEXT, SEARCH, IMAGE }
+    public static final String FLUX_MODEL="@cf/black-forest-labs/flux-1-schnell";
     public record Route(Provider provider, String model, Capability capability) {}
     private final Environment env;
     private final JdbcTemplate jdbc;
@@ -54,11 +55,16 @@ public class AiOrchestrationService {
         // Ordinary OpenAI and Anthropic API access is metered; no paid fallback
         // is supported in this version, regardless of credentials.
         return switch (provider) {
-            case OPENAI, ANTHROPIC, CLOUDFLARE -> false;
+            case OPENAI, ANTHROPIC -> false;
+            case CLOUDFLARE -> FLUX_MODEL.equals(model);
             case OPENROUTER -> model.endsWith(":free");
             case GEMINI, GROQ -> !model.isBlank();
             case BRAVE -> model.isEmpty();
         };
+    }
+
+    public String cloudflareAccountId(){
+        return env.getProperty("CLOUDFLARE_ACCOUNT_ID", "").strip();
     }
 
     private boolean verifiedFreeAccount(Provider provider) {
@@ -68,15 +74,21 @@ public class AiOrchestrationService {
             return Boolean.parseBoolean(setting(provider, "ENABLED"))
                 && Boolean.parseBoolean(setting(provider, "NO_OVERAGE_VERIFIED"))
                 && !LocalDate.parse(setting(provider, "VERIFIED_UNTIL")).isBefore(LocalDate.now(ZoneOffset.UTC))
-                && !credential(provider).isBlank();
+                && !credential(provider).isBlank()
+                && (provider!=Provider.CLOUDFLARE || (cloudflareAccountId().matches("[a-fA-F0-9]{32}")
+                    && "WORKERS_FREE".equals(setting(provider,"ACCOUNT_PLAN"))));
         } catch (DateTimeException ignored) { return false; }
     }
 
     public List<Route> routes(Capability capability) {
-        if (!enabled() || capability == Capability.IMAGE || capability == Capability.TEXT) return List.of();
+        if (!enabled() || capability == Capability.TEXT) return List.of();
         List<Route> routes = new ArrayList<>();
-        List<Provider> order = capability == Capability.SEARCH ? List.of(Provider.BRAVE)
-            : List.of(Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER, Provider.OPENAI, Provider.ANTHROPIC);
+        List<Provider> order = switch(capability){
+            case SEARCH -> List.of(Provider.BRAVE);
+            case IMAGE -> List.of(Provider.CLOUDFLARE);
+            case VISION -> List.of(Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER, Provider.OPENAI, Provider.ANTHROPIC);
+            case TEXT -> List.of();
+        };
         for (Provider provider : order) {
             String model = capability == Capability.SEARCH ? "" : setting(provider, capability.name() + "_MODEL");
             if (verifiedFreeAccount(provider) && zeroCostModel(provider, model)
@@ -113,7 +125,6 @@ public class AiOrchestrationService {
             boolean key = !credential(provider).isBlank();
             String status = !key ? "NOT_CONFIGURED" : !enabled() ? "SERVICE_DISABLED" :
                 provider==Provider.OPENAI || provider==Provider.ANTHROPIC ? "PAID_BLOCKED" :
-                provider==Provider.CLOUDFLARE ? "ADAPTER_PENDING" :
                 active.isEmpty() ? "NOT_VERIFIED" : !available ? "LEDGER_UNAVAILABLE" : "ELIGIBLE";
             providers.add(new ProviderStatus(provider,key,Boolean.parseBoolean(setting(provider,"ENABLED")),
                 setting(provider,"VERIFIED_UNTIL"),limit(provider,"DAILY_LIMIT"),limit(provider,"MONTHLY_LIMIT"),
