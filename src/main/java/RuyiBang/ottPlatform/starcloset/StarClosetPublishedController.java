@@ -320,6 +320,27 @@ public class StarClosetPublishedController {
             """,StarClosetPublishedController::eventGroup,personId,size,(long)page*size);
     }
 
+    // Stable, short, first-party look links. Only resolve events with published items.
+    public record LookLink(UUID eventId,String path) {}
+    @GetMapping("/public/starcloset/catalog/looks/{code}")
+    @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
+    public LookLink resolveLook(@PathVariable String code) {
+        if(!code.matches("[a-fA-F0-9]{12,32}"))throw notFound();
+        var matches=jdbc.query("""
+            SELECT e.id,m.display_name FROM starcloset_event_draft e
+            JOIN starcloset_celebrity m ON m.id=e.celebrity_id
+            WHERE replace(e.id::text,'-','') LIKE lower(?) || '%'
+              AND EXISTS (SELECT 1 FROM starcloset_published_item p WHERE p.event_id=e.id)
+            LIMIT 2
+            """,(rs,n)->new LookTarget(rs.getObject(1,UUID.class),rs.getString(2)),code);
+        if(matches.size()!=1)throw notFound();
+        var target=matches.getFirst();
+        var person=celebrityProfile(target.celebrity());
+        var event=eventProfile(person.slug(),target.eventId().toString());
+        return new LookLink(target.eventId(),"/celebrity/"+person.slug()+"/event/"+event.slug());
+    }
+    private record LookTarget(UUID eventId,String celebrity) {}
+
     @GetMapping("/public/starcloset/catalog/events/profile")
     public EventGroup eventProfile(@RequestParam String celebrity,@RequestParam String event) {
         if(event.isBlank()||event.length()>350)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid event");
