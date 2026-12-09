@@ -1,0 +1,69 @@
+package RuyiBang.ottPlatform.ai;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
+import java.io.IOException;
+import java.util.*;
+import static RuyiBang.ottPlatform.ai.AiOrchestrationService.*;
+
+/** Shared, bounded provider transport. The cost gate is called immediately before every outbound request. */
+@Service
+public class AiProviderClient {
+    private final AiOrchestrationService orchestration;
+    private final RestTemplate client;
+    public AiProviderClient(AiOrchestrationService orchestration) {
+        this.orchestration = orchestration;
+        var factory = new SimpleClientHttpRequestFactory() {
+            @Override protected void prepareConnection(java.net.HttpURLConnection connection, String method) throws IOException {
+                super.prepareConnection(connection, method);
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
+        factory.setConnectTimeout(4000);
+        factory.setReadTimeout(20000);
+        this.client = new RestTemplate(factory);
+    }
+
+    /** OpenAI is wired but remains ineligible under strict zero-additional-spend policy. */
+    public Optional<JsonNode> vision(Route route, String instruction, byte[] jpeg) {
+        if (route.capability()!=Capability.VISION || jpeg==null || jpeg.length==0 || jpeg.length>300*1024 ||
+            instruction==null || instruction.length()>8000) return Optional.empty();
+        String endpoint = switch(route.provider()) {
+            case OPENAI -> "https://api.openai.com/v1/chat/completions";
+            case GEMINI -> "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+            case GROQ -> "https://api.groq.com/openai/v1/chat/completions";
+            case OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions";
+            default -> null;
+        };
+        if (endpoint==null || !orchestration.reserve(route)) return Optional.empty();
+        String dataUrl="data:image/jpeg;base64,"+Base64.getEncoder().encodeToString(jpeg);
+        List<Map<String,Object>> parts=List.of(Map.of("type","text","text",instruction),
+            Map.of("type","image_url","image_url",Map.of("url",dataUrl)));
+        Map<String,Object> body=new LinkedHashMap<>();
+        body.put("model",route.model());
+        body.put("messages",List.of(Map.of("role","user","content",parts)));
+        body.put(route.provider()==Provider.OPENAI?"max_completion_tokens":"max_tokens",1200);
+        body.put("stream",false);
+        HttpHeaders headers=new HttpHeaders();
+        headers.setBearerAuth(orchestration.credential(route.provider()));
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        return Optional.ofNullable(client.postForObject(endpoint,new HttpEntity<>(body,headers),JsonNode.class));
+    }
+
+    public Optional<Map<?,?>> search(Route route,String query) {
+        if(route.provider()!=Provider.BRAVE || route.capability()!=Capability.SEARCH || query==null ||
+            query.isBlank() || query.length()>1500 || !orchestration.reserve(route)) return Optional.empty();
+        var uri=UriComponentsBuilder.fromUriString("https://api.search.brave.com/res/v1/web/search")
+            .queryParam("q","{query}").queryParam("count",15).queryParam("safesearch","strict")
+            .encode().buildAndExpand(query).toUri();
+        HttpHeaders headers=new HttpHeaders();
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        headers.set("X-Subscription-Token",orchestration.credential(route.provider()));
+        return Optional.ofNullable(client.exchange(uri,HttpMethod.GET,new HttpEntity<Void>(headers),Map.class).getBody());
+    }
+}

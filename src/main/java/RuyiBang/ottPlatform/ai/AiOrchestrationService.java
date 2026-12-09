@@ -1,0 +1,157 @@
+package RuyiBang.ottPlatform.ai;
+
+import org.springframework.core.env.Environment;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.*;
+import java.util.*;
+
+/**
+ * Shared OTTPlatform outbound cost gate for new opt-in AI workflows. No external request may be made without
+ * a committed reservation. A configured API key is not spending authorization.
+ */
+@Service
+public class AiOrchestrationService {
+    public enum Provider { GEMINI, GROQ, OPENROUTER, OPENAI, ANTHROPIC, BRAVE, CLOUDFLARE }
+    public enum Capability { VISION, TEXT, SEARCH, IMAGE }
+    public record Route(Provider provider, String model, Capability capability) {}
+    private final Environment env;
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate reservations;
+
+    public AiOrchestrationService(Environment env, JdbcTemplate jdbc, PlatformTransactionManager manager) {
+        this.env = env;
+        this.jdbc = jdbc;
+        this.reservations = new TransactionTemplate(manager);
+        this.reservations.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    private String setting(Provider provider, String suffix) {
+        return env.getProperty("AI_" + provider.name() + "_" + suffix, env.getProperty("STAR_CLOSET_" + provider.name() + "_" + suffix, "")).strip();
+    }
+    public String credential(Provider provider) {
+        String key = setting(provider, "API_KEY");
+        if (!key.isEmpty()) return key;
+        String shared = env.getProperty(provider == Provider.BRAVE ? "BRAVE_SEARCH_API_KEY" : provider == Provider.CLOUDFLARE ? "CLOUDFLARE_API_TOKEN" : provider.name()+"_API_KEY", "").strip();
+        if (!shared.isEmpty()) return shared;
+        return switch (provider) {
+            case OPENAI -> env.getProperty("OPENAI_API_KEY", "").strip();
+            case BRAVE -> env.getProperty("STAR_CLOSET_BRAVE_SEARCH_API_KEY", "").strip();
+            default -> "";
+        };
+    }
+    private int limit(Provider provider, String name) {
+        try { return Math.max(0, Integer.parseInt(setting(provider, name))); }
+        catch (NumberFormatException ignored) { return 0; }
+    }
+    public static boolean zeroCostModel(Provider provider, String model) {
+        // Ordinary OpenAI and Anthropic API access is metered; no paid fallback
+        // is supported in this version, regardless of credentials.
+        return switch (provider) {
+            case OPENAI, ANTHROPIC, CLOUDFLARE -> false;
+            case OPENROUTER -> model.endsWith(":free");
+            case GEMINI, GROQ -> !model.isBlank();
+            case BRAVE -> model.isEmpty();
+        };
+    }
+
+    private boolean verifiedFreeAccount(Provider provider) {
+        // Operator must verify commercial use, no paid overage and the exact
+        // model/account quota. Expiring attestation avoids silently stale plans.
+        try {
+            return Boolean.parseBoolean(setting(provider, "ENABLED"))
+                && Boolean.parseBoolean(setting(provider, "NO_OVERAGE_VERIFIED"))
+                && !LocalDate.parse(setting(provider, "VERIFIED_UNTIL")).isBefore(LocalDate.now(ZoneOffset.UTC))
+                && !credential(provider).isBlank();
+        } catch (DateTimeException ignored) { return false; }
+    }
+
+    public List<Route> routes(Capability capability) {
+        if (!enabled() || capability == Capability.IMAGE || capability == Capability.TEXT) return List.of();
+        List<Route> routes = new ArrayList<>();
+        List<Provider> order = capability == Capability.SEARCH ? List.of(Provider.BRAVE)
+            : List.of(Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER, Provider.OPENAI, Provider.ANTHROPIC);
+        for (Provider provider : order) {
+            String model = capability == Capability.SEARCH ? "" : setting(provider, capability.name() + "_MODEL");
+            if (verifiedFreeAccount(provider) && zeroCostModel(provider, model)
+                && limit(provider, "DAILY_LIMIT") > 0 && limit(provider, "MONTHLY_LIMIT") > 0)
+                routes.add(new Route(provider, model, capability));
+        }
+        return List.copyOf(routes);
+    }
+
+    public boolean enabled() {
+        return Boolean.parseBoolean(env.getProperty("AI_SERVICE_ENABLED", "false"));
+    }
+
+    public record ProviderStatus(Provider provider, boolean credentialConfigured, boolean enabled,
+        String verificationUntil, int dailyLimit, int monthlyLimit, Integer dailyAttempts,
+        Integer monthlyAttempts, List<Route> routes, String status) {}
+    public record Overview(boolean serviceEnabled, boolean freeTierOnly, int monthlyBudgetUsd,
+        boolean ledgerAvailable, List<ProviderStatus> providers) {}
+
+    /** Read-only; no external calls, credentials, or raw payloads. */
+    public Overview overview() {
+        Map<String,Integer> counts = new HashMap<>();
+        boolean available = true;
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        try {
+            jdbc.query("SELECT provider, period, attempts FROM starcloset_ai_usage WHERE (period='DAY' AND period_start=?) OR (period='MONTH' AND period_start=?)",
+                rs -> { counts.put(rs.getString("provider")+":"+rs.getString("period"), rs.getInt("attempts")); },
+                today, today.withDayOfMonth(1));
+        } catch (DataAccessException ex) { available = false; }
+        List<ProviderStatus> providers = new ArrayList<>();
+        for (Provider provider : Provider.values()) {
+            List<Route> active = Arrays.stream(Capability.values()).flatMap(c -> routes(c).stream())
+                .filter(r -> r.provider()==provider).toList();
+            boolean key = !credential(provider).isBlank();
+            String status = !key ? "NOT_CONFIGURED" : !enabled() ? "SERVICE_DISABLED" :
+                provider==Provider.OPENAI || provider==Provider.ANTHROPIC ? "PAID_BLOCKED" :
+                provider==Provider.CLOUDFLARE ? "ADAPTER_PENDING" :
+                active.isEmpty() ? "NOT_VERIFIED" : !available ? "LEDGER_UNAVAILABLE" : "ELIGIBLE";
+            providers.add(new ProviderStatus(provider,key,Boolean.parseBoolean(setting(provider,"ENABLED")),
+                setting(provider,"VERIFIED_UNTIL"),limit(provider,"DAILY_LIMIT"),limit(provider,"MONTHLY_LIMIT"),
+                available?counts.getOrDefault(provider.name()+":DAY",0):null,
+                available?counts.getOrDefault(provider.name()+":MONTH",0):null,active,status));
+        }
+        return new Overview(enabled(),true,0,available,List.copyOf(providers));
+    }
+
+    /** Counts attempts, not successful responses. No refund on timeout or failure. */
+    public boolean reserve(Route route) {
+        if (!routes(route.capability()).contains(route)) return false;
+        Provider provider = route.provider();
+        int daily = limit(provider, "DAILY_LIMIT"), monthly = limit(provider, "MONTHLY_LIMIT");
+        if (daily <= 0 || monthly <= 0) return false;
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        try {
+            return Boolean.TRUE.equals(reservations.execute(status -> {
+                if (!increment(provider, "MONTH", today.withDayOfMonth(1), monthly)
+                    || !increment(provider, "DAY", today, daily)) {
+                    status.setRollbackOnly();
+                    return false;
+                }
+                return true;
+            }));
+        } catch (DataAccessException | TransactionException ex) {
+            // Missing schema, unavailable DB, or failed reservation: never call a provider.
+            return false;
+        }
+    }
+
+    private boolean increment(Provider provider, String period, LocalDate start, int cap) {
+        return jdbc.update("""
+            INSERT INTO starcloset_ai_usage(provider, period, period_start, attempts)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT (provider, period, period_start) DO UPDATE
+            SET attempts = starcloset_ai_usage.attempts + 1
+            WHERE starcloset_ai_usage.attempts < ?
+            """, provider.name(), period, start, cap) == 1;
+    }
+}
