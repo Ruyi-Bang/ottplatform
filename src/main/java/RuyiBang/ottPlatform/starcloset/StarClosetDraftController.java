@@ -344,19 +344,25 @@ public class StarClosetDraftController {
     @GetMapping("/celebrities")
     public List<CelebrityGroup> celebrities(@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size,
-            @RequestParam(defaultValue="") @Size(max=150) String q) {
+            @RequestParam(defaultValue="") @Size(max=150) String q,
+            @RequestParam(required=false) @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required=false) @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate toDate) {
+        validateEventDateRange(fromDate,toDate);
         if (page<0 || page>10000 || size<1 || size>50 || q.length()>150)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination or filter");
         return jdbc.query("""
             SELECT c.id,c.normalized_name AS celebrity_key,c.display_name AS celebrity,
               count(DISTINCT e.id) AS event_count,count(i.id) AS item_count
             FROM starcloset_celebrity c LEFT JOIN starcloset_event_draft e ON e.celebrity_id=c.id
+              AND (CAST(? AS date) IS NULL OR e.event_date>=CAST(? AS date))
+              AND (CAST(? AS date) IS NULL OR e.event_date<=CAST(? AS date))
               LEFT JOIN starcloset_item_draft i ON i.event_id=e.id
             WHERE strpos(c.normalized_name,lower(btrim(regexp_replace(?, '[[:space:]]+', ' ', 'g'))))>0
+              AND ((CAST(? AS date) IS NULL AND CAST(? AS date) IS NULL) OR e.id IS NOT NULL)
             GROUP BY c.id,c.normalized_name,c.display_name ORDER BY celebrity_key,c.id
             LIMIT ? OFFSET ?
             """,(rs,n)->new CelebrityGroup(rs.getString("celebrity_key"),rs.getString("celebrity"),
-                rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("id",UUID.class)),q,size,(long)page*size);
+                rs.getLong("event_count"),rs.getLong("item_count"),rs.getObject("id",UUID.class)),fromDate,fromDate,toDate,toDate,q,fromDate,toDate,size,(long)page*size);
     }
 
     public record CelebrityCoverOption(UUID eventId,String event,LocalDate eventDate,boolean eligible) {}
@@ -465,7 +471,10 @@ public class StarClosetDraftController {
     @GetMapping
     public List<DraftSummary> list(@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size,
-            @RequestParam(defaultValue="") @Size(max=150) String celebrity,@RequestParam(required=false) UUID celebrityId) {
+            @RequestParam(defaultValue="") @Size(max=150) String celebrity,@RequestParam(required=false) UUID celebrityId,
+            @RequestParam(required=false) @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required=false) @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate toDate) {
+        validateEventDateRange(fromDate,toDate);
         if (page<0 || page>10000 || size<1 || size>50 || celebrity.length()>150)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid pagination or filter");
         return jdbc.query("""
@@ -473,8 +482,22 @@ public class StarClosetDraftController {
             FROM starcloset_event_draft e
             WHERE (CAST(? AS uuid) IS NULL OR e.celebrity_id=CAST(? AS uuid))
               AND (CAST(? AS uuid) IS NOT NULL OR ?='' OR lower(btrim(e.celebrity))=lower(btrim(?)))
+              AND (CAST(? AS date) IS NULL OR e.event_date>=CAST(? AS date))
+              AND (CAST(? AS date) IS NULL OR e.event_date<=CAST(? AS date))
             ORDER BY event_date DESC,created_at DESC,id DESC LIMIT ? OFFSET ?
-            """, (rs,n)->summary(rs),celebrityId,celebrityId,celebrityId,celebrity,celebrity,size,(long)page*size);
+            """, (rs,n)->summary(rs),celebrityId,celebrityId,celebrityId,celebrity,celebrity,fromDate,fromDate,toDate,toDate,size,(long)page*size);
+    }
+
+    // Retain the original Java signatures for callers and tests.
+    public List<DraftSummary> list(int page,int size,String celebrity,UUID celebrityId) {
+        return list(page,size,celebrity,celebrityId,null,null);
+    }
+    public List<CelebrityGroup> celebrities(int page,int size,String q) {
+        return celebrities(page,size,q,null,null);
+    }
+    private static void validateEventDateRange(LocalDate fromDate,LocalDate toDate) {
+        if(fromDate!=null&&toDate!=null&&fromDate.isAfter(toDate))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Start date must not be after end date");
     }
 
     @GetMapping("/{eventId}")
