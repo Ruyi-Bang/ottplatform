@@ -1,6 +1,7 @@
 package RuyiBang.ottPlatform.starcloset;
 
 import RuyiBang.ottPlatform.ai.AiOrchestrationService;
+import RuyiBang.ottPlatform.ai.AiProviderClient;
 
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
@@ -30,12 +31,13 @@ public class StarClosetRetailerDiscoveryController {
     private final JdbcTemplate jdbc;
     private final AiOrchestrationService orchestration;
     private final Set<String> domains;
-    private final RestTemplate client;
+    private final AiProviderClient client;
     private final Semaphore slots = new Semaphore(1);
 
     public StarClosetRetailerDiscoveryController(
             JdbcTemplate jdbc,
             AiOrchestrationService orchestration,
+            AiProviderClient client,
             @Value("${STAR_CLOSET_RETAILER_DOMAINS:net-a-porter.com,mrporter.com,farfetch.com,mytheresa.com,nordstrom.com,ssense.com,saksfifthavenue.com}") String allowedDomains) {
         this.jdbc = jdbc;
         this.orchestration = orchestration;
@@ -44,15 +46,7 @@ public class StarClosetRetailerDiscoveryController {
             String host = domain.strip().toLowerCase(Locale.ROOT);
             if (host.matches("[a-z0-9-]+(\\.[a-z0-9-]+)+")) domains.add(host);
         }
-        var factory = new SimpleClientHttpRequestFactory() {
-            @Override protected void prepareConnection(java.net.HttpURLConnection connection, String method) throws java.io.IOException {
-                super.prepareConnection(connection, method);
-                connection.setInstanceFollowRedirects(false);
-            }
-        };
-        factory.setConnectTimeout(4000);
-        factory.setReadTimeout(8000);
-        this.client = new RestTemplate(factory);
+        this.client = client;
     }
 
     public record Lookup(@NotBlank @Size(max=150) String itemName,
@@ -75,17 +69,10 @@ public class StarClosetRetailerDiscoveryController {
             var routes = orchestration.routes(AiOrchestrationService.Capability.SEARCH);
             if (routes.isEmpty())
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No verified zero-cost search provider. Enter a retailer link manually.");
-            if (!orchestration.reserve(routes.getFirst()))
-                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Free search allowance unavailable. Enter a retailer link manually.");
             String sites = String.join(" OR ", domains.stream().limit(8).map(host -> "site:" + host).toList());
             String query = terms.substring(0, Math.min(terms.length(), 170)) + " shop (" + sites + ")";
-            URI uri = UriComponentsBuilder.fromUriString("https://api.search.brave.com/res/v1/web/search")
-                    .queryParam("q", "{query}").queryParam("count", 15).queryParam("safesearch", "strict")
-                    .encode().buildAndExpand(query).toUri();
-            HttpHeaders headers = new HttpHeaders();
-            headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-            headers.set("X-Subscription-Token", orchestration.credential(AiOrchestrationService.Provider.BRAVE));
-            Map<?,?> body = client.exchange(uri, HttpMethod.GET, new HttpEntity<Void>(headers), Map.class).getBody();
+            Map<?,?> body = client.search(routes.getFirst(),query).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Free search allowance unavailable. Enter a retailer link manually."));
             return new Result(parseCandidates(body, domains));
         } catch (RestClientException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Retailer search provider is unavailable.");
