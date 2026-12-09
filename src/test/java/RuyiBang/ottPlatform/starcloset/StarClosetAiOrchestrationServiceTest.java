@@ -1,0 +1,57 @@
+package RuyiBang.ottPlatform.starcloset;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static RuyiBang.ottPlatform.starcloset.StarClosetAiOrchestrationService.*;
+
+class StarClosetAiOrchestrationServiceTest {
+    private StarClosetAiOrchestrationService service(Map<String,Object> config) {
+        var env = new StandardEnvironment();
+        env.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+        env.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+        env.getPropertySources().addFirst(new MapPropertySource("test", config));
+        return new StarClosetAiOrchestrationService(env, new JdbcTemplate(), new DataSourceTransactionManager());
+    }
+    private Map<String,Object> config(String provider, String model) {
+        Map<String,Object> values = new HashMap<>();
+        String p = "STAR_CLOSET_" + provider + "_";
+        values.put(p+"API_KEY", "test-key");
+        values.put(p+"ENABLED", "true");
+        values.put(p+"NO_OVERAGE_VERIFIED", "true");
+        values.put(p+"VERIFIED_UNTIL", LocalDate.now(ZoneOffset.UTC).plusDays(1).toString());
+        values.put(p+"DAILY_LIMIT", "2");
+        values.put(p+"MONTHLY_LIMIT", "10");
+        values.put(p+"VISION_MODEL", model);
+        return values;
+    }
+    @Test void keyAloneDoesNotAuthorizeRequests() {
+        var s = service(Map.of("OPENAI_API_KEY", "test-key", "STAR_CLOSET_BRAVE_API_KEY", "test-key"));
+        assertTrue(s.routes(Capability.VISION).isEmpty());
+        assertTrue(s.routes(Capability.SEARCH).isEmpty());
+    }
+    @Test void paidModelsAreBlockedEvenWithAllSettings() {
+        assertTrue(service(config("OPENAI", "configured-model")).routes(Capability.VISION).isEmpty());
+        assertTrue(service(config("ANTHROPIC", "configured-model")).routes(Capability.VISION).isEmpty());
+        assertTrue(service(config("OPENROUTER", "vendor/paid")).routes(Capability.VISION).isEmpty());
+    }
+    @Test void freeRouteRequiresAttestationAndPositiveLimits() {
+        var c = config("OPENROUTER", "vendor/vision:free");
+        assertEquals(1, service(c).routes(Capability.VISION).size());
+        c.put("STAR_CLOSET_OPENROUTER_MONTHLY_LIMIT", "0");
+        assertTrue(service(c).routes(Capability.VISION).isEmpty());
+        c.put("STAR_CLOSET_OPENROUTER_MONTHLY_LIMIT", "10");
+        c.put("STAR_CLOSET_OPENROUTER_VERIFIED_UNTIL", "2000-01-01");
+        assertTrue(service(c).routes(Capability.VISION).isEmpty());
+    }
+    @Test void noUnpinnedOpenRouterModel() {
+        assertFalse(zeroCostModel(Provider.OPENROUTER, "openrouter/free"));
+        assertTrue(zeroCostModel(Provider.OPENROUTER, "vendor/vision:free"));
+    }
+}
