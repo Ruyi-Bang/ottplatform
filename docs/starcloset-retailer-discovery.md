@@ -6,7 +6,7 @@ The default is local/manual processing. No outbound request is authorized by a k
 Use browser Fashionpedia/ONNX first, reuse reviewed published catalog links, optionally analyze an authorized compressed event photo with a verified free vision model, and use Brave for missing retailer URLs only. All suggested matches remain subject to editorial review. Raw provider results are not cached pending storage-rights review.
 
 ## Provider configuration
-The shared OTTPlatform AI service in RuyiBang.ottPlatform.ai registers GEMINI, GROQ, OPENROUTER, OPENAI, ANTHROPIC, BRAVE and CLOUDFLARE. Cloudflare is registered but has no active adapter. OpenAI vision transport is implemented but blocked by the strict zero-spend policy. Gemini, Groq and pinned OpenRouter :free models have vision adapters; Brave has a search adapter. OpenAI and Anthropic are explicitly blocked under the zero-spend policy; their normal APIs are metered. TEXT and IMAGE routes remain disabled until their adapters are implemented. Google Custom Search is removed because no existing account is available; Gemini API is separate.
+The shared OTTPlatform AI service in RuyiBang.ottPlatform.ai registers GEMINI, GROQ, OPENROUTER, OPENAI, ANTHROPIC, BRAVE and CLOUDFLARE. Cloudflare FLUX.1 schnell text-to-image is implemented and can be enabled only for an eligible verified Workers Free account. OpenAI vision transport is implemented but blocked by the strict zero-spend policy. Gemini, Groq and pinned OpenRouter :free models have vision adapters; Brave has a search adapter. OpenAI and Anthropic are explicitly blocked under the zero-spend policy; their normal APIs are metered. TEXT routes remain disabled until a text inference adapter is implemented. IMAGE routes support only pinned Cloudflare FLUX.1 schnell on a verified Workers Free account. Google Custom Search is removed because no existing account is available; Gemini API is separate.
 
 All providers are disabled by default. AI_SERVICE_ENABLED defaults to false. Use AI_P_* as the preferred prefix for the settings below (legacy STAR_CLOSET_P_* accepted). Standard provider credential names such as OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, BRAVE_SEARCH_API_KEY and CLOUDFLARE_API_TOKEN are recognized. For each eligible provider P, configure only server-side:
 - STAR_CLOSET_P_API_KEY (legacy STAR_CLOSET_BRAVE_SEARCH_API_KEY and OPENAI_API_KEY also recognized).
@@ -40,8 +40,17 @@ These are request ceilings, not dollar estimates or a guarantee about third-part
 - POST /api/starcloset/manual/retailer-discovery: reviewed catalog reuse, then gated Brave search. Admin only.
 
 ## Remaining work
-- Initial admin frontend has AI Control Center and opt-in photo analysis; suggestions can be added as metadata-only items without crops. Existing retailer lookup is separate. Persistent generated thumbnail assets and event-level enrichment are still pending.
+- Initial admin frontend has AI Control Center and opt-in photo analysis; suggestions can be added as metadata-only items without crops. Existing retailer lookup is separate. Standalone thumbnail storage and approval are implemented, including a gated text-to-image preview; automated event-level research is still pending.
 - Add text ranking only if needed and under the same gate; no autonomous loops.
 - Test provider response contracts and exact model eligibility with operator-approved test keys and no paid overage.
 - Run frontend/backend builds, unit tests, database integration tests (concurrent reservations, restarts, exhausted quotas, rollback), and verify authorization. No live calls, deployment, or database migration have been performed.
 - Add admin usage display and provider quota monitoring before production. Retain only reviewed catalog data under applicable terms.
+
+## Product illustration generation
+- POST /api/starcloset/manual/drafts/items/{id}/display-thumbnail/generate: admin-only, unpublished item, explicit permission, existing thumbnail storage required. Sends only item category, name and color; no event photograph. Returns a normalized JPEG preview, not a published asset.
+- Review the illustration and verify rights, then approve through the existing display-thumbnail upload endpoint. Generated visuals are not verified product photos.
+- Uses Cloudflare `@cf/black-forest-labs/flux-1-schnell` with four steps. Text-to-image is not reference-image reconstruction. No automatic retry, no paid fallback. OpenAI image generation remains blocked under strict zero-spend policy.
+- Required server-side settings in addition to the shared quota schema: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, AI_SERVICE_ENABLED=true, AI_CLOUDFLARE_ENABLED=true, AI_CLOUDFLARE_ACCOUNT_PLAN=WORKERS_FREE, AI_CLOUDFLARE_NO_OVERAGE_VERIFIED=true, AI_CLOUDFLARE_VERIFIED_UNTIL=YYYY-MM-DD, AI_CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell, AI_CLOUDFLARE_DAILY_LIMIT and AI_CLOUDFLARE_MONTHLY_LIMIT. No numeric quota is presumed; request caps must conservatively account for actual neuron allowances and other account consumers.
+- Review and provision docs/sql/starcloset-ai-usage.sql and docs/sql/starcloset-display-thumbnail.sql before activation. Do not enable a paid plan or mark unverified settings true.
+- Reference: https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/ and https://developers.cloudflare.com/workers-ai/platform/pricing/.
+- Generated thumbnails are preferred in Angular catalog, static SEO output and Reel exports, with public AI illustration labels. No existing image is overwritten.
