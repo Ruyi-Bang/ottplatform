@@ -52,7 +52,7 @@ public class StarClosetPublishedController {
     public record PublishedItem(UUID id, UUID eventId, String celebrity, String event,
         LocalDate eventDate, String sourceUrl, String photoCredit, Category category,
         String itemName, String brand, String color, String description, int imageWidth,
-        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType) {}
+        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType, String slug) {}
     public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID coverId,UUID coverEventId,UUID celebrityId,String slug) {}
     public record EventGroup(UUID id,String event,LocalDate eventDate,long itemCount,UUID coverId,UUID coverEventId,String slug) {}
 
@@ -112,6 +112,23 @@ public class StarClosetPublishedController {
         jdbc.update("DELETE FROM starcloset_published_item WHERE id=?",itemId);
     }
 
+    // Slugs are computed across the full event before any catalog filters or paging.
+    // A short product description is preferred to a generic editorial item title.
+    private static final String PUBLIC_ITEM_SLUGS = """
+        WITH item_bases AS (
+            SELECT p.*,
+              coalesce(nullif(trim(both '-' from left(regexp_replace(lower(
+                concat_ws(' ',CASE WHEN lower(btrim(coalesce(p.brand,''))) NOT IN ('','unknown','n/a','unbranded') THEN p.brand END,
+                CASE WHEN length(btrim(coalesce(p.description,''))) BETWEEN 1 AND 60 AND btrim(p.description) !~ '[.!?]'
+                     THEN btrim(p.description) ELSE p.item_name END)), '[^a-z0-9]+','-','g'),120)),''),'item') AS base_slug
+            FROM starcloset_published_item p
+            WHERE (CAST(? AS uuid) IS NULL OR p.event_id=CAST(? AS uuid))
+        ), named_items AS (
+            SELECT item_bases.*,base_slug||CASE WHEN count(*) OVER(PARTITION BY event_id,base_slug)>1 THEN '--'||id::text ELSE '' END AS slug
+            FROM item_bases
+        )
+        """;
+
     @GetMapping("/public/starcloset/catalog")
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
     public List<PublishedItem> catalog(@RequestParam(defaultValue="0") int page,
@@ -123,15 +140,15 @@ public class StarClosetPublishedController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid catalog filter or pagination");
         String term=q==null?"":q.strip().toLowerCase(java.util.Locale.ROOT);
         String cat=category==null?"":category.name();
-        return jdbc.query("""
-            SELECT p.*,i.retailer_url,i.match_type FROM starcloset_published_item p
+        return jdbc.query(PUBLIC_ITEM_SLUGS+"""
+            SELECT p.*,i.retailer_url,i.match_type FROM named_items p
             JOIN starcloset_item_draft i ON i.id=p.id
             WHERE (?='' OR p.category=?) AND
               (?='' OR strpos(lower(p.celebrity||' '||p.event_name||' '||p.item_name||' '||coalesce(p.brand,'')),?)>0)
               AND (CAST(? AS uuid) IS NULL OR p.event_id=CAST(? AS uuid))
               AND (CAST(? AS uuid) IS NULL OR EXISTS (SELECT 1 FROM starcloset_event_draft e WHERE e.id=p.event_id AND e.celebrity_id=CAST(? AS uuid)))
             ORDER BY p.published_at DESC,p.id DESC LIMIT ? OFFSET ?
-            """,(rs,n)->map(rs),cat,cat,term,term,eventId,eventId,celebrityId,celebrityId,size,(long)page*size);
+            """,(rs,n)->map(rs),eventId,eventId,cat,cat,term,term,eventId,eventId,celebrityId,celebrityId,size,(long)page*size);
     }
 
     // Compute public URL slugs before filtering/pagination, so collisions are handled consistently.
@@ -294,8 +311,21 @@ public class StarClosetPublishedController {
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
     public ResponseEntity<byte[]> thumbnail(@PathVariable UUID itemId) {return picture(itemId,true);}
 
+    @GetMapping("/public/starcloset/catalog/items/profile")
+    @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
+    public PublishedItem itemProfile(@RequestParam UUID eventId,@RequestParam String item) {
+        if(item.isBlank()||item.length()>180)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid item");
+        var rows=jdbc.query(PUBLIC_ITEM_SLUGS+"""
+            SELECT p.*,i.retailer_url,i.match_type FROM named_items p JOIN starcloset_item_draft i ON i.id=p.id
+            WHERE p.slug=lower(?) OR p.id::text=lower(?) LIMIT 1
+            """,(rs,n)->map(rs),eventId,eventId,item,item);
+        if(rows.isEmpty())throw notFound();
+        return rows.getFirst();
+    }
+
     private PublishedItem load(UUID id) {
-        var rows=jdbc.query("SELECT p.*,i.retailer_url,i.match_type FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?",(rs,n)->map(rs),id);
+        UUID eventId=jdbc.query("SELECT event_id FROM starcloset_published_item WHERE id=?",(rs,n)->rs.getObject(1,UUID.class),id).stream().findFirst().orElseThrow(StarClosetPublishedController::notFound);
+        var rows=jdbc.query(PUBLIC_ITEM_SLUGS+"SELECT p.*,i.retailer_url,i.match_type FROM named_items p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?",(rs,n)->map(rs),eventId,eventId,id);
         if(rows.isEmpty()) throw notFound();
         return rows.getFirst();
     }
@@ -317,7 +347,7 @@ public class StarClosetPublishedController {
             rs.getString("event_name"),rs.getObject("event_date",LocalDate.class),rs.getString("source_url"),
             rs.getString("photo_credit"),Category.valueOf(rs.getString("category")),rs.getString("item_name"),
             rs.getString("brand"),rs.getString("color"),rs.getString("description"),rs.getInt("image_width"),
-            rs.getInt("image_height"),base+"/image",base+"/thumbnail",safeRetailer(rs.getString("retailer_url")),rs.getString("match_type"));
+            rs.getInt("image_height"),base+"/image",base+"/thumbnail",safeRetailer(rs.getString("retailer_url")),rs.getString("match_type"),rs.getString("slug"));
     }
 
     private static String safeRetailer(String value) {
