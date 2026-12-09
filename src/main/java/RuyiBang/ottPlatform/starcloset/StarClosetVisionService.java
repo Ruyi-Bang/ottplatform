@@ -1,5 +1,7 @@
 package RuyiBang.ottPlatform.starcloset;
 
+import RuyiBang.ottPlatform.ai.AiOrchestrationService;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.*;
@@ -10,16 +12,16 @@ import org.springframework.web.client.RestTemplate;
 
 import java.io.IOException;
 import java.util.*;
-import static RuyiBang.ottPlatform.starcloset.StarClosetAiOrchestrationService.*;
+import static RuyiBang.ottPlatform.ai.AiOrchestrationService.*;
 
 /** Bounded visual inference. No provider tools, external URL fetching, or automatic publication. */
 @Service
 public class StarClosetVisionService {
-    private final StarClosetAiOrchestrationService orchestration;
+    private final AiOrchestrationService orchestration;
     private final ObjectMapper json;
     private final RestTemplate client;
 
-    public StarClosetVisionService(StarClosetAiOrchestrationService orchestration, ObjectMapper json) {
+    public StarClosetVisionService(AiOrchestrationService orchestration, ObjectMapper json) {
         this.orchestration = orchestration;
         this.json = json;
         var factory = new SimpleClientHttpRequestFactory() {
