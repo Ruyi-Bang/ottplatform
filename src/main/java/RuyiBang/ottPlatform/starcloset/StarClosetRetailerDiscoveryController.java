@@ -15,7 +15,6 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
-import java.time.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.*;
 import java.util.concurrent.Semaphore;
@@ -26,37 +25,29 @@ import java.util.concurrent.Semaphore;
 @PreAuthorize("hasAuthority('ROLE_ADMIN')")
 @SecurityRequirement(name = "bearerAuth")
 public class StarClosetRetailerDiscoveryController {
-    private final String apiKey;
-    private final String googleKey, googleCx;
     private final JdbcTemplate jdbc;
-    private final int dailyLimit;
-    private LocalDate quotaDay = LocalDate.now(ZoneOffset.UTC);
-    private int callsToday;
-    private record Cached(Result result, Instant expires) {}
-    // Access is serialized by slots. Bounded, short-lived, process-local cache.
-    private final Map<String,Cached> cache = new LinkedHashMap<>(64, .75f, true);
+    private final StarClosetAiOrchestrationService orchestration;
     private final Set<String> domains;
     private final RestTemplate client;
     private final Semaphore slots = new Semaphore(1);
 
     public StarClosetRetailerDiscoveryController(
             JdbcTemplate jdbc,
-            @Value("${STAR_CLOSET_BRAVE_SEARCH_API_KEY:}") String apiKey,
-            @Value("${STAR_CLOSET_GOOGLE_SEARCH_API_KEY:}") String googleKey,
-            @Value("${STAR_CLOSET_GOOGLE_SEARCH_ENGINE_ID:}") String googleCx,
-            @Value("${STAR_CLOSET_RETAILER_DAILY_REQUEST_LIMIT:30}") int dailyLimit,
+            StarClosetAiOrchestrationService orchestration,
             @Value("${STAR_CLOSET_RETAILER_DOMAINS:net-a-porter.com,mrporter.com,farfetch.com,mytheresa.com,nordstrom.com,ssense.com,saksfifthavenue.com}") String allowedDomains) {
-        this.apiKey = apiKey.strip();
-        this.googleKey = googleKey.strip();
-        this.googleCx = googleCx.strip();
         this.jdbc = jdbc;
-        this.dailyLimit = Math.max(0, dailyLimit);
+        this.orchestration = orchestration;
         this.domains = new LinkedHashSet<>();
         for (String domain : allowedDomains.split(",")) {
             String host = domain.strip().toLowerCase(Locale.ROOT);
             if (host.matches("[a-z0-9-]+(\\.[a-z0-9-]+)+")) domains.add(host);
         }
-        var factory = new SimpleClientHttpRequestFactory();
+        var factory = new SimpleClientHttpRequestFactory() {
+            @Override protected void prepareConnection(java.net.HttpURLConnection connection, String method) throws java.io.IOException {
+                super.prepareConnection(connection, method);
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
         factory.setConnectTimeout(4000);
         factory.setReadTimeout(8000);
         this.client = new RestTemplate(factory);
@@ -75,66 +66,30 @@ public class StarClosetRetailerDiscoveryController {
         try {
             String terms = String.join(" ", clean(lookup.brand()), clean(lookup.color()), clean(lookup.itemName())).strip().replaceAll("\\s+", " ");
             if (terms.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a fashion item name.");
-            String key = terms.toLowerCase(Locale.ROOT);
-            Cached prior = cache.get(key);
-            if (prior != null && prior.expires().isAfter(Instant.now())) return prior.result();
-            // A previously reviewed, currently published link is a suggestion only.
-            // Require brand and item-name equality; never reuse generic detections as exact matches.
+            // Reuse reviewed catalog data first; do not retain raw external
+            // search results until provider storage rights have been confirmed.
             List<Candidate> local = catalogCandidates(lookup);
-            if (!local.isEmpty()) return remember(key, local);
-            if (apiKey.isBlank() && (googleKey.isBlank() || googleCx.isBlank()))
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "External retailer search is not configured.");
+            if (!local.isEmpty()) return new Result(local);
+            var routes = orchestration.routes(StarClosetAiOrchestrationService.Capability.SEARCH);
+            if (routes.isEmpty())
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No verified zero-cost search provider. Enter a retailer link manually.");
+            if (!orchestration.reserve(routes.getFirst()))
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Free search allowance unavailable. Enter a retailer link manually.");
             String sites = String.join(" OR ", domains.stream().limit(8).map(host -> "site:" + host).toList());
             String query = terms.substring(0, Math.min(terms.length(), 170)) + " shop (" + sites + ")";
-            boolean completed = false;
-            // Existing eligible Google Custom Search account, if configured, is tried first.
-            // A paid fallback is called only when the first provider yields no eligible URLs or fails.
-            if (!googleKey.isBlank() && !googleCx.isBlank() && remaining()) {
-                reserve();
-                try {
-                    URI uri = UriComponentsBuilder.fromUriString("https://www.googleapis.com/customsearch/v1")
-                        .queryParam("key", "{key}").queryParam("cx", "{cx}").queryParam("q", "{query}")
-                        .queryParam("num", 10).queryParam("safe", "active").encode()
-                        .buildAndExpand(googleKey, googleCx, query).toUri();
-                    Map<?,?> body = client.getForObject(uri, Map.class);
-                    List<Candidate> results = parseGoogle(body, domains);
-                    completed = true;
-                    if (!results.isEmpty()) return remember(key, results);
-                } catch (RestClientException ignored) { /* do not log credential-bearing URI */ }
-            }
-            if (!apiKey.isBlank() && remaining()) {
-                reserve();
-                try {
-                    URI uri = UriComponentsBuilder.fromUriString("https://api.search.brave.com/res/v1/web/search")
-                            .queryParam("q", "{query}").queryParam("count", 15).queryParam("safesearch", "strict")
-                            .encode().buildAndExpand(query).toUri();
-                    HttpHeaders headers = new HttpHeaders();
-                    headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-                    headers.set("X-Subscription-Token", apiKey);
-                    Map<?,?> body = client.exchange(uri, HttpMethod.GET, new HttpEntity<Void>(headers), Map.class).getBody();
-                    return remember(key, parseCandidates(body, domains));
-                } catch (RestClientException ignored) { /* no credential-bearing diagnostics */ }
-            }
-            if (completed) return remember(key, List.of());
-            if (!remaining()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Retailer search daily request limit reached.");
+            URI uri = UriComponentsBuilder.fromUriString("https://api.search.brave.com/res/v1/web/search")
+                    .queryParam("q", "{query}").queryParam("count", 15).queryParam("safesearch", "strict")
+                    .encode().buildAndExpand(query).toUri();
+            HttpHeaders headers = new HttpHeaders();
+            headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+            headers.set("X-Subscription-Token", orchestration.credential(StarClosetAiOrchestrationService.Provider.BRAVE));
+            Map<?,?> body = client.exchange(uri, HttpMethod.GET, new HttpEntity<Void>(headers), Map.class).getBody();
+            return new Result(parseCandidates(body, domains));
+        } catch (RestClientException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Retailer search provider is unavailable.");
         } finally {
             slots.release();
         }
-    }
-
-    private boolean remaining() {
-        LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        if (!today.equals(quotaDay)) { quotaDay = today; callsToday = 0; }
-        return callsToday < dailyLimit;
-    }
-    private void reserve() { callsToday++; }
-
-    private Result remember(String key, List<Candidate> results) {
-        Result result = new Result(List.copyOf(results));
-        cache.put(key, new Cached(result, Instant.now().plus(results.isEmpty() ? Duration.ofMinutes(10) : Duration.ofHours(6))));
-        while (cache.size() > 256) cache.remove(cache.keySet().iterator().next());
-        return result;
     }
 
     private List<Candidate> catalogCandidates(Lookup lookup) {
@@ -149,16 +104,6 @@ public class StarClosetRetailerDiscoveryController {
             LIMIT 15
             """, lookup.itemName(), lookup.brand(), color, color);
         return parseCandidates(Map.of("web", Map.of("results", rows)), domains);
-    }
-
-    static List<Candidate> parseGoogle(Map<?,?> body, Set<String> allowed) {
-        if (body == null || !(body.get("items") instanceof List<?> items)) return List.of();
-        List<Map<String,Object>> normalized = new ArrayList<>();
-        for (Object raw : items) {
-            if (raw instanceof Map<?,?> item && item.get("title") instanceof String title && item.get("link") instanceof String url)
-                normalized.add(Map.of("title", title, "url", url));
-        }
-        return parseCandidates(Map.of("web", Map.of("results", normalized)), allowed);
     }
 
     private static String clean(String value) {
