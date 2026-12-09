@@ -1,5 +1,7 @@
 package RuyiBang.ottPlatform.starcloset;
 
+import RuyiBang.ottPlatform.ai.AiOrchestrationService;
+
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -26,14 +28,14 @@ import java.util.concurrent.Semaphore;
 @SecurityRequirement(name = "bearerAuth")
 public class StarClosetRetailerDiscoveryController {
     private final JdbcTemplate jdbc;
-    private final StarClosetAiOrchestrationService orchestration;
+    private final AiOrchestrationService orchestration;
     private final Set<String> domains;
     private final RestTemplate client;
     private final Semaphore slots = new Semaphore(1);
 
     public StarClosetRetailerDiscoveryController(
             JdbcTemplate jdbc,
-            StarClosetAiOrchestrationService orchestration,
+            AiOrchestrationService orchestration,
             @Value("${STAR_CLOSET_RETAILER_DOMAINS:net-a-porter.com,mrporter.com,farfetch.com,mytheresa.com,nordstrom.com,ssense.com,saksfifthavenue.com}") String allowedDomains) {
         this.jdbc = jdbc;
         this.orchestration = orchestration;
@@ -70,7 +72,7 @@ public class StarClosetRetailerDiscoveryController {
             // search results until provider storage rights have been confirmed.
             List<Candidate> local = catalogCandidates(lookup);
             if (!local.isEmpty()) return new Result(local);
-            var routes = orchestration.routes(StarClosetAiOrchestrationService.Capability.SEARCH);
+            var routes = orchestration.routes(AiOrchestrationService.Capability.SEARCH);
             if (routes.isEmpty())
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No verified zero-cost search provider. Enter a retailer link manually.");
             if (!orchestration.reserve(routes.getFirst()))
@@ -82,7 +84,7 @@ public class StarClosetRetailerDiscoveryController {
                     .encode().buildAndExpand(query).toUri();
             HttpHeaders headers = new HttpHeaders();
             headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-            headers.set("X-Subscription-Token", orchestration.credential(StarClosetAiOrchestrationService.Provider.BRAVE));
+            headers.set("X-Subscription-Token", orchestration.credential(AiOrchestrationService.Provider.BRAVE));
             Map<?,?> body = client.exchange(uri, HttpMethod.GET, new HttpEntity<Void>(headers), Map.class).getBody();
             return new Result(parseCandidates(body, domains));
         } catch (RestClientException ex) {
