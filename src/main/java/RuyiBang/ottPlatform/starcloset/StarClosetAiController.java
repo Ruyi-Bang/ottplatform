@@ -30,6 +30,9 @@ public class StarClosetAiController {
         this.vision = vision;
     }
 
+    @GetMapping("/overview")
+    public AiOrchestrationService.Overview overview() { return orchestration.overview(); }
+
     @GetMapping("/routes")
     public List<AiOrchestrationService.Route> routes() {
         return java.util.Arrays.stream(AiOrchestrationService.Capability.values())
