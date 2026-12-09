@@ -1,27 +1,46 @@
-# StarCloset: cost-aware retailer discovery
+# StarCloset: zero-additional-spend orchestration
 
-## Implemented in the draft branch
-- Browser Fashionpedia/ONNX detection remains the first step; no paid image inference or external photo upload.
-- Reuse previously published catalog links with matching item name and brand (and color when supplied), as unverified suggestions.
-- Bounded in-process cache: 256 entries, six hours for successful results, ten minutes for empty results.
-- Optional existing Google Custom Search JSON API account, followed by Brave Web Search only on no eligible results or provider failure. No new Google entitlement is assumed; skip Google if the legacy service is unavailable.
-- Total default external search cap: 30 requests per UTC day per backend process, including failed attempts. This resets on process restart and is not a hard account-wide spending limit. Set provider-side billing/quota limits before production.
-- Admin-only route; only item name, brand and color are sent to search providers; no automatic exact matches or publication.
+## Policy
+The default is local/manual processing. No outbound request is authorized by a key alone. No paid fallback is supported in this draft. Existing OTTPlatform OpenAI usage outside StarCloset is unaffected.
 
-## Configuration (server only)
-- STAR_CLOSET_GOOGLE_SEARCH_API_KEY and STAR_CLOSET_GOOGLE_SEARCH_ENGINE_ID: optional existing eligible legacy Google account.
-- STAR_CLOSET_BRAVE_SEARCH_API_KEY: optional Brave key.
-- STAR_CLOSET_RETAILER_DAILY_REQUEST_LIMIT: defaults to 30; zero disables external requests.
-- STAR_CLOSET_RETAILER_DOMAINS: comma-separated approved retailer domains.
+Use browser Fashionpedia/ONNX first, reuse reviewed published catalog links, optionally analyze an authorized compressed event photo with a verified free vision model, and use Brave for missing retailer URLs only. All suggested matches remain subject to editorial review. Raw provider results are not cached pending storage-rights review.
 
-Do not commit secrets. Do not activate paid services without operator approval. Search results are candidates, not evidence of live stock or authenticity.
+## Provider configuration
+The orchestration service registers GEMINI, GROQ, OPENROUTER, OPENAI, ANTHROPIC and BRAVE. Gemini, Groq and pinned OpenRouter :free models have vision adapters; Brave has a search adapter. OpenAI and Anthropic are explicitly blocked under the zero-spend policy; their normal APIs are metered. TEXT model routes can be configured but no text inference or ranking adapter is connected yet. Google Custom Search is removed because no existing account is available; Gemini API is separate.
 
-## Next steps before deployment
-1. Verify actual Google and OpenAI integrations and quotas; use a provider adapter for any supported replacement Google service. Do not assume ChatGPT subscription or connector access supplies production API entitlement.
-2. Move cache and quota counters into existing PostgreSQL via a reviewed migration, with atomic quota reservations, expiration and per-provider counters; do not add a separate paid cache.
-3. Reuse permitted ingestion source metadata and retailer product feeds where licensed; avoid repeatedly fetching sources or submitting duplicate event jobs.
-4. Optional opt-in batched vision analysis using existing authorized AI API integration for unclear garments only; confirm processing rights before sending any crop to a third party. Use the smallest suitable model and set input/output budgets. Only rank URLs actually retrieved; do not invent URLs.
-5. Track provider calls, cache hit rates, reviewed matches and estimated spend, with a configurable daily/monthly ceiling; default to manual review if exhausted.
-6. Build frontend and backend; test cache expiry, quota exhaustion, URL allowlist, authorization, provider failures, no-key behavior, and existing manual publication before enabling live traffic.
+All providers are disabled by default. For each eligible provider P, configure only server-side:
+- STAR_CLOSET_P_API_KEY (legacy STAR_CLOSET_BRAVE_SEARCH_API_KEY and OPENAI_API_KEY also recognized).
+- STAR_CLOSET_P_ENABLED=true only after verifying terms, account and model eligibility.
+- STAR_CLOSET_P_NO_OVERAGE_VERIFIED=true only if provider/account settings prevent all paid overage; never set this for an account with automatic paid overage or uncertain billing.
+- STAR_CLOSET_P_VERIFIED_UNTIL=YYYY-MM-DD, the UTC date when the verified entitlement expires or must be rechecked.
+- STAR_CLOSET_P_DAILY_LIMIT and STAR_CLOSET_P_MONTHLY_LIMIT: positive conservative request caps, within actual remaining quota, accounting for other consumers of the account and provider reset times. Zero/unset disables requests.
+- STAR_CLOSET_P_VISION_MODEL: exact image-capable model ID verified on that account. OpenRouter requires a pinned :free model. Do not use automatic model routing.
+- STAR_CLOSET_P_TEXT_MODEL: reserved for future text workflows.
+- STAR_CLOSET_RETAILER_DOMAINS: approved retailer hostnames.
 
-No live provider calls, deployment, or database migration are performed by this draft.
+P is a provider enum name (e.g. GEMINI). Do not commit secrets. Do not activate paid accounts or purchase credits. The service cannot independently verify provider billing contracts, quota or changes in pricing. A provider with no hard zero-overage control must remain disabled. The free tier of some providers may use input data to improve their products; verify permitted commercial processing and data-use terms before enabling them. Require explicit permission for external image processing, including any configured fallback provider.
+
+Official references:
+- https://ai.google.dev/gemini-api/docs/pricing
+- https://console.groq.com/docs/rate-limits
+- https://openrouter.ai/collections/free-models
+- https://platform.openai.com/pricing/
+- https://platform.claude.com/docs/en/about-claude/pricing
+- https://brave.com/search/api/
+
+## Persistent cost gate
+Review and provision docs/sql/starcloset-ai-usage.sql in a nonproduction database first. Use the existing restricted application role. Each outbound attempt reserves both a UTC daily and monthly counter in one independent committed transaction before sending. Failed attempts count. The database primary key and conditional updates enforce per-provider limits across backend restarts and replicas sharing the ledger. Missing or unavailable ledger fails closed. No raw images, keys or search results are stored by the ledger.
+
+These are request ceilings, not dollar estimates or a guarantee about third-party billing. Keep provider-side hard zero-spend controls, dedicated keys/accounts where possible, and conservative quotas. No automatic retries or paid model escalation. At most two vision attempts per request, with bounded compressed JPEG and output length. Provider failure or exhaustion returns manual review. Brave requests are gated individually. No provider web-search/agent tools are enabled in vision requests.
+
+## Draft endpoints
+- GET /api/starcloset/manual/ai/routes: eligible configured routes, no keys; not a live quota check.
+- POST /api/starcloset/manual/ai/vision: multipart image plus externalProcessingPermissionConfirmed=true. Admin only; returns unverified fashion hints and search queries, or MANUAL_REVIEW.
+- POST /api/starcloset/manual/retailer-discovery: reviewed catalog reuse, then gated Brave search. Admin only.
+
+## Remaining work
+- Connect Catalog Studio's local detection to the new vision endpoint with explicit consent, map hints to detected pieces, and use bounded Brave lookups. Existing draft frontend retailer lookup remains separate.
+- Add text ranking only if needed and under the same gate; no autonomous loops.
+- Test provider response contracts and exact model eligibility with operator-approved test keys and no paid overage.
+- Run frontend/backend builds, unit tests, database integration tests (concurrent reservations, restarts, exhausted quotas, rollback), and verify authorization. No live calls, deployment, or database migration have been performed.
+- Add admin usage display and provider quota monitoring before production. Retain only reviewed catalog data under applicable terms.
