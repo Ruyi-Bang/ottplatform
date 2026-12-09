@@ -1,6 +1,7 @@
 package RuyiBang.ottPlatform.starcloset;
 
 import org.junit.jupiter.api.Test;
+import RuyiBang.ottPlatform.ai.AiOrchestrationService;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,19 +10,20 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static RuyiBang.ottPlatform.starcloset.StarClosetAiOrchestrationService.*;
+import static RuyiBang.ottPlatform.ai.AiOrchestrationService.*;
 
 class StarClosetAiOrchestrationServiceTest {
-    private StarClosetAiOrchestrationService service(Map<String,Object> config) {
+    private AiOrchestrationService service(Map<String,Object> config) {
         var env = new StandardEnvironment();
         env.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
         env.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
         env.getPropertySources().addFirst(new MapPropertySource("test", config));
-        return new StarClosetAiOrchestrationService(env, new JdbcTemplate(), new DataSourceTransactionManager());
+        return new AiOrchestrationService(env, new JdbcTemplate(), new DataSourceTransactionManager());
     }
     private Map<String,Object> config(String provider, String model) {
         Map<String,Object> values = new HashMap<>();
         String p = "STAR_CLOSET_" + provider + "_";
+        values.put("AI_SERVICE_ENABLED", "true");
         values.put(p+"API_KEY", "test-key");
         values.put(p+"ENABLED", "true");
         values.put(p+"NO_OVERAGE_VERIFIED", "true");
