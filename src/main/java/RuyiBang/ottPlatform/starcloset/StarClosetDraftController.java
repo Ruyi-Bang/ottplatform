@@ -62,7 +62,7 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true);
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true);
     }
 
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -169,11 +169,21 @@ public class StarClosetDraftController {
 
 
     private void storeMetadataItems(UUID eventId,UUID photoId,List<ItemSelection> items) {
-        for(ItemSelection item:items)jdbc.update("""
-            INSERT INTO starcloset_item_draft(id,event_id,source_photo_id,category,item_name,brand,color,notes,
-              crop_x,crop_y,crop_width,crop_height,image_width,image_height,metadata_only)
-            VALUES (?,?,?,?,?,?,?,?,0,0,0,0,0,0,true)
-            """,UUID.randomUUID(),eventId,photoId,item.category().name(),item.itemName().strip(),item.brand(),item.color(),item.notes());
+        for(ItemSelection item:items){
+            DraftRetailerMatch match=item.retailerMatch();
+            String url=null,matchType=null,evidence=null;
+            if(match!=null){
+                url=validateHttps(match.retailerUrl()).toASCIIString();
+                matchType=match.matchType().name();
+                evidence=match.evidence()==null?"":match.evidence().strip();
+            }
+            jdbc.update("""
+                INSERT INTO starcloset_item_draft(id,event_id,source_photo_id,category,item_name,brand,color,notes,
+                  crop_x,crop_y,crop_width,crop_height,image_width,image_height,metadata_only,
+                  retailer_url,match_type,match_evidence)
+                VALUES (?,?,?,?,?,?,?,?,0,0,0,0,0,0,true,?,?,?)
+                """,UUID.randomUUID(),eventId,photoId,item.category().name(),item.itemName().strip(),item.brand(),item.color(),item.notes(),url,matchType,evidence);
+        }
     }
 
     private void storeSourcePhoto(UUID photoId,UUID eventId,String url,String credit,String rights,byte[] jpeg) {
