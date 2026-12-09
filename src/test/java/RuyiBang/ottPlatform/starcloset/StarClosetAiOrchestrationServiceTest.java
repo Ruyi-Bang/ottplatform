@@ -56,4 +56,24 @@ class StarClosetAiOrchestrationServiceTest {
         assertFalse(zeroCostModel(Provider.OPENROUTER, "openrouter/free"));
         assertTrue(zeroCostModel(Provider.OPENROUTER, "vendor/vision:free"));
     }
+    @Test void imageRouteRequiresPinnedModelAndVerifiedFreeAccount(){
+        var c=config("CLOUDFLARE", "");
+        c.put("AI_CLOUDFLARE_IMAGE_MODEL",FLUX_MODEL);
+        c.put("CLOUDFLARE_ACCOUNT_ID","0123456789abcdef0123456789abcdef");
+        assertTrue(service(c).routes(Capability.IMAGE).isEmpty());
+        c.put("AI_CLOUDFLARE_ACCOUNT_PLAN","WORKERS_FREE");
+        assertEquals(1,service(c).routes(Capability.IMAGE).size());
+        assertTrue(service(c).routes(Capability.VISION).isEmpty());
+        c.put("AI_CLOUDFLARE_IMAGE_MODEL","unverified-model");
+        assertTrue(service(c).routes(Capability.IMAGE).isEmpty());
+        c.put("AI_CLOUDFLARE_IMAGE_MODEL",FLUX_MODEL);
+        c.put("CLOUDFLARE_ACCOUNT_ID","invalid");
+        assertTrue(service(c).routes(Capability.IMAGE).isEmpty());
+    }
+    @Test void openAiImageGenerationRemainsBlocked(){
+        var c=config("OPENAI","configured-model");
+        c.put("AI_OPENAI_IMAGE_MODEL","gpt-image-1");
+        assertTrue(service(c).routes(Capability.IMAGE).isEmpty());
+    }
+
 }
