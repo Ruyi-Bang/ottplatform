@@ -1,5 +1,7 @@
 package RuyiBang.ottPlatform.starcloset;
 
+import RuyiBang.ottPlatform.ai.AiOrchestrationService;
+
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -19,18 +21,18 @@ import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 @PreAuthorize("hasAuthority('ROLE_ADMIN')")
 @SecurityRequirement(name = "bearerAuth")
 public class StarClosetAiController {
-    private final StarClosetAiOrchestrationService orchestration;
+    private final AiOrchestrationService orchestration;
     private final StarClosetVisionService vision;
     private final Semaphore visionSlots = new Semaphore(1);
 
-    public StarClosetAiController(StarClosetAiOrchestrationService orchestration, StarClosetVisionService vision) {
+    public StarClosetAiController(AiOrchestrationService orchestration, StarClosetVisionService vision) {
         this.orchestration = orchestration;
         this.vision = vision;
     }
 
     @GetMapping("/routes")
-    public List<StarClosetAiOrchestrationService.Route> routes() {
-        return java.util.Arrays.stream(StarClosetAiOrchestrationService.Capability.values())
+    public List<AiOrchestrationService.Route> routes() {
+        return java.util.Arrays.stream(AiOrchestrationService.Capability.values())
             .flatMap(capability -> orchestration.routes(capability).stream()).toList();
     }
 
@@ -40,7 +42,7 @@ public class StarClosetAiController {
             @RequestParam(defaultValue="false") boolean externalProcessingPermissionConfirmed) {
         if (!externalProcessingPermissionConfirmed)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Confirm photo rights and permission for processing by configured external AI providers, including their data-use terms.");
-        if (orchestration.routes(StarClosetAiOrchestrationService.Capability.VISION).isEmpty())
+        if (orchestration.routes(AiOrchestrationService.Capability.VISION).isEmpty())
             return new StarClosetVisionService.Analysis("MANUAL_REVIEW", "", "", List.of());
         if (!visionSlots.tryAcquire())
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Visual analysis is busy.");
