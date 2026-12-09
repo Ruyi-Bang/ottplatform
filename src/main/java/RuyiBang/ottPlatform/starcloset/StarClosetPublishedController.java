@@ -129,6 +129,27 @@ public class StarClosetPublishedController {
         )
         """;
 
+    public record CatalogRevision(String revision) {}
+
+    // Hash public output and public media versions only. No private draft or storage details are returned.
+    @GetMapping("/public/starcloset/catalog/revision")
+    public ResponseEntity<CatalogRevision> catalogRevision() {
+        String revision=jdbc.queryForObject("""
+            SELECT md5(coalesce(string_agg(jsonb_build_array(
+                p.id,p.event_id,p.celebrity,p.event_name,p.event_date,p.category,p.item_name,p.brand,
+                p.color,p.description,p.source_url,p.photo_credit,p.image_width,p.image_height,p.published_at,
+                i.retailer_url,i.match_type,i.image_object_key,i.thumbnail_object_key,
+                m.id,m.display_name,m.normalized_name,m.preferred_cover_event_id,e.created_at,
+                c.public_approved,CASE WHEN c.public_approved THEN c.updated_at END
+            )::text,chr(10) ORDER BY p.id),'')) FROM public.starcloset_published_item p
+            JOIN public.starcloset_item_draft i ON i.id=p.id
+            JOIN public.starcloset_event_draft e ON e.id=p.event_id
+            JOIN public.starcloset_celebrity m ON m.id=e.celebrity_id
+            LEFT JOIN public.starcloset_event_cover c ON c.event_id=p.event_id
+            """,String.class);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new CatalogRevision(revision));
+    }
+
     @GetMapping("/public/starcloset/catalog")
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
     public List<PublishedItem> catalog(@RequestParam(defaultValue="0") int page,
