@@ -52,7 +52,15 @@ public class StarClosetPublishedController {
     public record PublishedItem(UUID id, UUID eventId, String celebrity, String event,
         LocalDate eventDate, String sourceUrl, String photoCredit, Category category,
         String itemName, String brand, String color, String description, int imageWidth,
-        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType, String slug, boolean metadataOnly) {}
+        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType, String slug, boolean metadataOnly,
+        String displayThumbnailPath,String displayThumbnailKind) {
+        public PublishedItem(UUID id,UUID eventId,String celebrity,String event,LocalDate eventDate,String sourceUrl,String photoCredit,Category category,
+            String itemName,String brand,String color,String description,int imageWidth,int imageHeight,String imagePath,String thumbnailPath,
+            String retailerUrl,String matchType,String slug,boolean metadataOnly){
+            this(id,eventId,celebrity,event,eventDate,sourceUrl,photoCredit,category,itemName,brand,color,description,imageWidth,imageHeight,
+                imagePath,thumbnailPath,retailerUrl,matchType,slug,metadataOnly,null,null);
+        }
+    }
     public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID coverId,UUID coverEventId,UUID celebrityId,String slug) {}
     public record EventGroup(UUID id,String event,LocalDate eventDate,long itemCount,UUID coverId,UUID coverEventId,String slug) {}
 
@@ -186,6 +194,13 @@ public class StarClosetPublishedController {
             JOIN public.starcloset_celebrity m ON m.id=e.celebrity_id
             LEFT JOIN public.starcloset_event_cover c ON c.event_id=p.event_id
             """,String.class);
+        // Optional additive asset schema. Do not change the legacy revision until public assets exist.
+        try{
+            if(StarClosetDisplayThumbnailController.available(jdbc)){
+                String assetRevision=jdbc.queryForObject("SELECT md5(string_agg(jsonb_build_array(a.item_id,a.kind,a.approved_at)::text,chr(10) ORDER BY a.item_id)) "+StarClosetDisplayThumbnailController.PUBLIC_JOIN,String.class);
+                if(assetRevision!=null)revision=revision+"-"+assetRevision;
+            }
+        }catch(org.springframework.dao.DataAccessException ignored){/* optional asset schema; keep legacy catalog available */}
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new CatalogRevision(revision));
     }
 
@@ -200,7 +215,7 @@ public class StarClosetPublishedController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid catalog filter or pagination");
         String term=q==null?"":q.strip().toLowerCase(java.util.Locale.ROOT);
         String cat=category==null?"":category.name();
-        return jdbc.query(PUBLIC_ITEM_SLUGS+"""
+        var items=jdbc.query(PUBLIC_ITEM_SLUGS+"""
             SELECT p.*,i.retailer_url,i.match_type,i.metadata_only FROM named_items p
             JOIN starcloset_item_draft i ON i.id=p.id
             WHERE (?='' OR p.category=?) AND
@@ -209,6 +224,7 @@ public class StarClosetPublishedController {
               AND (CAST(? AS uuid) IS NULL OR EXISTS (SELECT 1 FROM starcloset_event_draft e WHERE e.id=p.event_id AND e.celebrity_id=CAST(? AS uuid)))
             ORDER BY p.published_at DESC,p.id DESC LIMIT ? OFFSET ?
             """,(rs,n)->map(rs),eventId,eventId,cat,cat,term,term,eventId,eventId,celebrityId,celebrityId,size,(long)page*size);
+        return withDisplayThumbnails(items);
     }
 
     // Compute public URL slugs before filtering/pagination, so collisions are handled consistently.
@@ -393,7 +409,7 @@ public class StarClosetPublishedController {
     @GetMapping("/public/starcloset/catalog/{itemId}")
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
     public PublishedItem item(@PathVariable UUID itemId) {
-        return load(itemId);
+        return withDisplayThumbnails(List.of(load(itemId))).getFirst();
     }
 
     @GetMapping(value="/public/starcloset/catalog/{itemId}/image",produces=MediaType.IMAGE_JPEG_VALUE)
@@ -413,7 +429,7 @@ public class StarClosetPublishedController {
             WHERE p.slug=lower(?) OR p.id::text=lower(?) LIMIT 1
             """,(rs,n)->map(rs),eventId,eventId,item,item);
         if(rows.isEmpty())throw notFound();
-        return rows.getFirst();
+        return withDisplayThumbnails(rows).getFirst();
     }
 
     private PublishedItem load(UUID id) {
@@ -431,6 +447,23 @@ public class StarClosetPublishedController {
         if(rows.isEmpty()) throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
             .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(rows.getFirst());
+    }
+
+    private List<PublishedItem> withDisplayThumbnails(List<PublishedItem> items){
+        // A single optional batched lookup; no new dependency in the publication transaction.
+        try{
+            var assets=StarClosetDisplayThumbnailController.publicAssets(jdbc,items.stream().map(PublishedItem::id).toList());
+            if(assets.isEmpty())return items;
+            var byId=new java.util.HashMap<UUID,StarClosetDisplayThumbnailController.PublicAsset>();
+            for(var asset:assets)byId.put(asset.id(),asset);
+            return items.stream().map(i->{
+                var a=byId.get(i.id());
+                if(a==null)return i;
+                return new PublishedItem(i.id(),i.eventId(),i.celebrity(),i.event(),i.eventDate(),i.sourceUrl(),i.photoCredit(),i.category(),
+                    i.itemName(),i.brand(),i.color(),i.description(),i.imageWidth(),i.imageHeight(),i.imagePath(),i.thumbnailPath(),i.retailerUrl(),
+                    i.matchType(),i.slug(),i.metadataOnly(),"/public/starcloset/catalog/"+i.id()+"/display-thumbnail",a.kind());
+            }).toList();
+        }catch(org.springframework.dao.DataAccessException ignored){return items;}
     }
 
     private static PublishedItem map(java.sql.ResultSet rs) throws java.sql.SQLException {
