@@ -52,7 +52,7 @@ public class StarClosetDraftController {
     public enum EventType { UNCLASSIFIED,MOVIE,SONG,PUBLIC_APPEARANCE,PHOTO_SHOOT,AWARDS,PROMOTION,SOCIAL_MEDIA,TV_SHOW,FESTIVAL,OTHER }
     public record DraftItem(UUID id, Category category, String itemName, String brand, String color,
         String notes, CropRegion crop, int imageWidth, int imageHeight, String retailerUrl,
-        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights, boolean published, String publicDescription) {}
+        MatchType matchType, String matchEvidence, String imagePath, String thumbnailPath, String sourceUrl, String photoCredit, String mediaRights, boolean published, String publicDescription, boolean metadataOnly) {}
     public record DraftDetail(DraftSummary event, List<DraftItem> items, String status, boolean coverAvailable, boolean coverApproved) {}
     public record CoverApproval(boolean approved) {}
     public record ProductMatch(@NotBlank @Size(max=2048) String retailerUrl,
@@ -65,7 +65,7 @@ public class StarClosetDraftController {
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
             @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId,
              @RequestParam(required=false) UUID eventId,@RequestParam(defaultValue="UNCLASSIFIED") EventType eventType,
-             @RequestParam(required=false) String ingestionCandidateKey) {
+             @RequestParam(required=false) String ingestionCandidateKey,@RequestParam(defaultValue="false") boolean metadataOnly) {
         if(ingestionCandidateKey!=null&&!ingestionCandidateKey.matches("[a-f0-9]{64}"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid ingestion candidate");
         String sourceUrl=normalizeSourceUrl(request.sourceUrl());
@@ -82,10 +82,10 @@ public class StarClosetDraftController {
             byte[] reusablePhoto;
             try {
                 // Additional items for an existing event do not replace its cover.
-                coverPreview=eventId==null?compressJpeg(source,1800,PREVIEW_MAX_BYTES).bytes():null;
-                coverThumbnail=eventId==null?compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes():null;
                 reusablePhoto=compressJpeg(source,2400,900*1024).bytes();
-                extracted=prepareItems(request,source,true);
+                coverPreview=eventId==null?reusablePhoto:null;
+                coverThumbnail=eventId==null?compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes():null;
+                extracted=metadataOnly?List.of():prepareItems(request,source,true);
             }finally{source.flush();}
             long processingMs=elapsedMs(processingStart),writeStart=System.nanoTime();
             UUID targetId = eventId==null?UUID.randomUUID():eventId;
@@ -138,6 +138,7 @@ public class StarClosetDraftController {
                     if(linked!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Ingestion candidate could not be linked to this celebrity.");
                 }
                 storeSourcePhoto(photoId,targetId,sourceUrl,request.photoCredit(),request.mediaRights(),reusablePhoto);
+                if(metadataOnly)storeMetadataItems(targetId,photoId,request.items());
                 for(PreparedItem prepared:extracted){
                     ItemSelection item=prepared.selection();
                     CropRegion region=item.crop();
@@ -156,11 +157,19 @@ public class StarClosetDraftController {
             });
             long writeMs=elapsedMs(writeStart),readStart=System.nanoTime();
             DraftDetail result=detail(targetId);
-            log.info("StarCloset save completed: items={}, newEvent={}, decodeMs={}, processingMs={}, storageAndDbMs={}, detailMs={}, totalMs={}",extracted.size(),eventId==null,decodeMs,processingMs,writeMs,elapsedMs(readStart),elapsedMs(started));
+            log.info("StarCloset save completed: items={}, newEvent={}, decodeMs={}, processingMs={}, storageAndDbMs={}, detailMs={}, totalMs={}",request.items().size(),eventId==null,decodeMs,processingMs,writeMs,elapsedMs(readStart),elapsedMs(started));
             return result;
         } finally { slots.release(); }
     }
 
+
+    private void storeMetadataItems(UUID eventId,UUID photoId,List<ItemSelection> items) {
+        for(ItemSelection item:items)jdbc.update("""
+            INSERT INTO starcloset_item_draft(id,event_id,source_photo_id,category,item_name,brand,color,notes,
+              crop_x,crop_y,crop_width,crop_height,image_width,image_height,metadata_only)
+            VALUES (?,?,?,?,?,?,?,?,0,0,0,0,0,0,true)
+            """,UUID.randomUUID(),eventId,photoId,item.category().name(),item.itemName().strip(),item.brand(),item.color(),item.notes());
+    }
 
     private void storeSourcePhoto(UUID photoId,UUID eventId,String url,String credit,String rights,byte[] jpeg) {
         String key=storage.store("sources",photoId,"preview",jpeg);
@@ -247,7 +256,7 @@ public class StarClosetDraftController {
     @PostMapping("/{eventId}/saved-photos/{photoId}/items")
     @ResponseStatus(HttpStatus.CREATED)
     public DraftDetail appendSavedItems(@PathVariable UUID eventId,@PathVariable String photoId,
-            @Valid @RequestBody AppendItems request) {
+            @Valid @RequestBody AppendItems request,@RequestParam(defaultValue="false") boolean metadataOnly) {
         if(!request.mediaPermissionConfirmed())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to use the saved photograph");
         if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Image processing busy");
         long started=System.nanoTime();
@@ -268,7 +277,7 @@ public class StarClosetDraftController {
                 List<PreparedItem> extracted;
                 long processingStart=System.nanoTime();
                 try {
-                    extracted=prepareItems(new ExtractRequest(event.celebrity(),event.event(),event.eventDate(),
+                    extracted=metadataOnly?List.of():prepareItems(new ExtractRequest(event.celebrity(),event.event(),event.eventDate(),
                         photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),true,request.items()),image,true);
                 }finally{image.flush();}
                 log.info("StarCloset saved photo preparation: items={}, processingMs={}",extracted.size(),elapsedMs(processingStart));
@@ -278,6 +287,7 @@ public class StarClosetDraftController {
                     sourceId=UUID.randomUUID();
                     storeSourcePhoto(sourceId,eventId,photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),saved.bytes());
                 }else sourceId=UUID.fromString(photoId);
+                if(metadataOnly)storeMetadataItems(eventId,sourceId,request.items());
                 for(PreparedItem prepared:extracted){
                     ItemSelection item=prepared.selection();
                     CropRegion region=item.crop();UUID itemId=UUID.randomUUID();
@@ -461,7 +471,7 @@ public class StarClosetDraftController {
         if(events.isEmpty()) throw notFound();
         var items=jdbc.query("""
             SELECT i.id,i.category,i.item_name,i.brand,i.color,i.notes,i.crop_x,i.crop_y,i.crop_width,i.crop_height,
-              i.image_width,i.image_height,i.retailer_url,i.match_type,i.match_evidence,i.public_description,
+              i.image_width,i.image_height,i.retailer_url,i.match_type,i.match_evidence,i.public_description,i.metadata_only,
               coalesce(s.source_url,e.source_url) AS item_source_url,
               coalesce(s.photo_credit,e.photo_credit) AS item_photo_credit,
               coalesce(s.media_rights,e.media_rights) AS item_media_rights,
@@ -477,7 +487,7 @@ public class StarClosetDraftController {
                     rs.getString("brand"),rs.getString("color"),rs.getString("notes"),
                     new CropRegion(rs.getInt("crop_x"),rs.getInt("crop_y"),rs.getInt("crop_width"),rs.getInt("crop_height")),
                     rs.getInt("image_width"),rs.getInt("image_height"),rs.getString("retailer_url"),
-                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"),rs.getBoolean("published"),rs.getString("public_description"));
+                    match==null?null:MatchType.valueOf(match),rs.getString("match_evidence"),base+"/image",base+"/thumbnail",rs.getString("item_source_url"),rs.getString("item_photo_credit"),rs.getString("item_media_rights"),rs.getBoolean("published"),rs.getString("public_description"),rs.getBoolean("metadata_only"));
             },eventId);
         var covers=jdbc.query("SELECT public_approved FROM starcloset_event_cover WHERE event_id=?",
             (rs,n)->rs.getBoolean(1),eventId);
@@ -660,7 +670,7 @@ public class StarClosetDraftController {
                 changed(jdbc.update("""
                     UPDATE starcloset_item_draft SET crop_x=?,crop_y=?,crop_width=?,crop_height=?,
                         image_width=?,image_height=?,image_bytes=?,thumbnail_bytes=?,
-                        image_object_key=?,thumbnail_object_key=?,source_photo_id=? WHERE id=?
+                        image_object_key=?,thumbnail_object_key=?,source_photo_id=?,metadata_only=false WHERE id=?
                     """,region.x(),region.y(),region.width(),region.height(),output.width(),output.height(),
                     picture,thumb,imageKey,thumbKey,photoId,itemId));
                 if(published)jdbc.update("""
@@ -688,8 +698,8 @@ public class StarClosetDraftController {
 
     private ResponseEntity<byte[]> picture(UUID id,boolean thumbnail) {
         // Fixed column selection, not user-controlled SQL.
-        String sql=thumbnail?"SELECT thumbnail_bytes,thumbnail_object_key FROM starcloset_item_draft WHERE id=?":
-            "SELECT image_bytes,image_object_key FROM starcloset_item_draft WHERE id=?";
+        String sql=thumbnail?"SELECT thumbnail_bytes,thumbnail_object_key FROM starcloset_item_draft WHERE id=? AND NOT metadata_only":
+            "SELECT image_bytes,image_object_key FROM starcloset_item_draft WHERE id=? AND NOT metadata_only";
         List<byte[]> rows=jdbc.query(sql,(rs,n)->thumbnail?storage.readThumbnail(rs.getString(2),rs.getBytes(1)):storage.read(rs.getString(2),rs.getBytes(1)),id);
         if(rows.isEmpty()) throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
