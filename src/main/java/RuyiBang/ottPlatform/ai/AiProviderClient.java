@@ -55,6 +55,41 @@ public class AiProviderClient {
         return Optional.ofNullable(client.postForObject(endpoint,new HttpEntity<>(body,headers),JsonNode.class));
     }
 
+    /** One bounded text inference, without provider tools or automatic retries. */
+    public Optional<String> text(Route route,String instruction,String data){
+        if(route.capability()!=Capability.TEXT||instruction==null||instruction.isBlank()||
+            instruction.length()>4000||data==null||data.length()>12000)return Optional.empty();
+        String endpoint=switch(route.provider()){
+            case GEMINI -> "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+            case GROQ -> "https://api.groq.com/openai/v1/chat/completions";
+            case OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions";
+            case OPENAI -> "https://api.openai.com/v1/chat/completions";
+            default -> null;
+        };
+        if(endpoint==null||!orchestration.reserve(route))return Optional.empty();
+        HttpHeaders headers=new HttpHeaders();
+        headers.setBearerAuth(orchestration.credential(route.provider()));
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        Map<String,Object> body=new LinkedHashMap<>();
+        body.put("model",route.model());
+        body.put("messages",List.of(Map.of("role","system","content",instruction),Map.of("role","user","content",data)));
+        body.put(route.provider()==Provider.OPENAI?"max_completion_tokens":"max_tokens",900);
+        body.put("stream",false);
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        byte[] response=client.execute(java.net.URI.create(endpoint),HttpMethod.POST,request->{
+            request.getHeaders().putAll(headers);
+            mapper.writeValue(request.getBody(),body);
+        },reply->reply.getBody().readNBytes(256*1024+1));
+        if(response==null||response.length>256*1024)return Optional.empty();
+        try{
+            JsonNode json=mapper.readTree(response);
+            if(json==null)return Optional.empty();
+            String content=json.path("choices").path(0).path("message").path("content").asText("");
+            return content.isBlank()||content.length()>8000?Optional.empty():Optional.of(content);
+        }catch(IOException ex){return Optional.empty();}
+    }
+
     /** Text-to-image only: no source photograph, retailer credentials or personal details leave the service. */
     public Optional<byte[]> generateImage(Route route,String prompt) {
         if(route.provider()!=Provider.CLOUDFLARE || route.capability()!=Capability.IMAGE ||
