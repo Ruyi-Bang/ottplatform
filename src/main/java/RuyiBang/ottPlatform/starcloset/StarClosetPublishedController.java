@@ -325,14 +325,15 @@ public class StarClosetPublishedController {
     @GetMapping("/public/starcloset/catalog/looks/{code}")
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
     public LookLink resolveLook(@PathVariable String code) {
-        if(!code.matches("[a-fA-F0-9]{12,32}"))throw notFound();
+        if(!code.matches("(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{12,32})"))throw notFound();
         var matches=jdbc.query("""
             SELECT e.id,m.display_name FROM starcloset_event_draft e
             JOIN starcloset_celebrity m ON m.id=e.celebrity_id
-            WHERE replace(e.id::text,'-','') LIKE lower(?) || '%'
+            WHERE ((length(?)=6 AND e.look_code=lower(?)) OR
+                   (length(?)>=12 AND replace(e.id::text,'-','') LIKE lower(?) || '%'))
               AND EXISTS (SELECT 1 FROM starcloset_published_item p WHERE p.event_id=e.id)
             LIMIT 2
-            """,(rs,n)->new LookTarget(rs.getObject(1,UUID.class),rs.getString(2)),code);
+            """,(rs,n)->new LookTarget(rs.getObject(1,UUID.class),rs.getString(2)),code,code,code,code);
         if(matches.size()!=1)throw notFound();
         var target=matches.getFirst();
         var person=celebrityProfile(target.celebrity());
@@ -340,6 +341,17 @@ public class StarClosetPublishedController {
         return new LookLink(target.eventId(),"/celebrity/"+person.slug()+"/event/"+event.slug());
     }
     private record LookTarget(UUID eventId,String celebrity) {}
+    public record LookCode(UUID eventId,String code) {}
+    @GetMapping("/public/starcloset/catalog/events/{eventId}/look-code")
+    @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
+    public LookCode eventLookCode(@PathVariable UUID eventId) {
+        var codes=jdbc.query("""
+            SELECT e.look_code FROM starcloset_event_draft e WHERE e.id=?
+              AND EXISTS (SELECT 1 FROM starcloset_published_item p WHERE p.event_id=e.id)
+            """,(rs,n)->rs.getString(1),eventId);
+        if(codes.isEmpty())throw notFound();
+        return new LookCode(eventId,codes.getFirst());
+    }
 
     @GetMapping("/public/starcloset/catalog/events/profile")
     public EventGroup eventProfile(@RequestParam String celebrity,@RequestParam String event) {
