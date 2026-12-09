@@ -37,7 +37,12 @@ public class StarClosetAiOrchestrationService {
     }
     String credential(Provider provider) {
         String key = setting(provider, "API_KEY");
-        return key.isEmpty() && provider == Provider.OPENAI ? env.getProperty("OPENAI_API_KEY", "").strip() : key;
+        if (!key.isEmpty()) return key;
+        return switch (provider) {
+            case OPENAI -> env.getProperty("OPENAI_API_KEY", "").strip();
+            case BRAVE -> env.getProperty("STAR_CLOSET_BRAVE_SEARCH_API_KEY", "").strip();
+            default -> "";
+        };
     }
     private int limit(Provider provider, String name) {
         try { return Math.max(0, Integer.parseInt(setting(provider, name))); }
