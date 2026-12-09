@@ -198,7 +198,7 @@ public class StarClosetPublishedController {
         try{
             if(StarClosetDisplayThumbnailController.available(jdbc)){
                 String assetRevision=jdbc.queryForObject("SELECT md5(string_agg(jsonb_build_array(a.item_id,a.kind,a.approved_at)::text,chr(10) ORDER BY a.item_id)) "+StarClosetDisplayThumbnailController.PUBLIC_JOIN,String.class);
-                if(assetRevision!=null)revision=revision+"-"+assetRevision;
+                if(assetRevision!=null)revision=jdbc.queryForObject("SELECT md5(?)",String.class,revision+":"+assetRevision);
             }
         }catch(org.springframework.dao.DataAccessException ignored){/* optional asset schema; keep legacy catalog available */}
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new CatalogRevision(revision));
