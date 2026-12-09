@@ -18,13 +18,27 @@ import java.util.*;
 @SecurityRequirement(name="bearerAuth")
 public class StarClosetIngestionEnrichmentController {
     private final JdbcTemplate jdbc;
-    public StarClosetIngestionEnrichmentController(JdbcTemplate jdbc){this.jdbc=jdbc;}
+    private final StarClosetEventResearchService research;
+    private final java.util.concurrent.Semaphore researchSlots=new java.util.concurrent.Semaphore(1);
+    public StarClosetIngestionEnrichmentController(JdbcTemplate jdbc,StarClosetEventResearchService research){this.jdbc=jdbc;this.research=research;}
     public record Enrichment(String candidateKey,String celebrityName,String eventName,LocalDate eventDate,
         String eventType,String sourceUrl,String sourceTitle,String imageUrl,String photoCreditHint,
         String licenseHint,String licenseUrl,String rightsStatus,String status,List<String> missingFields) {}
 
     @GetMapping("/{key}/enrichment")
     public ResponseEntity<Enrichment> enrich(@PathVariable String key){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(load(key));
+    }
+    public record ResearchRequest(boolean externalProcessingPermissionConfirmed) {}
+    @PostMapping("/{key}/research")
+    public ResponseEntity<StarClosetEventResearchService.Research> research(@PathVariable String key,@RequestBody ResearchRequest request){
+        if(!request.externalProcessingPermissionConfirmed())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to send source metadata to configured research providers.");
+        Enrichment original=load(key);
+        if(!researchSlots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Event research is busy.");
+        try{return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(research.research(original));}
+        finally{researchSlots.release();}
+    }
+    private Enrichment load(String key){
         if(!key.matches("[a-f0-9]{64}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid candidate");
         var rows=jdbc.query("""
             SELECT candidate_key,celebrity_name,event_name,event_date,event_type,source_url,source_title,
@@ -52,7 +66,7 @@ public class StarClosetIngestionEnrichmentController {
                 "EDITORIAL_REVIEW_REQUIRED",List.copyOf(missing));
             },key);
         if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Candidate unavailable");
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows.getFirst());
+        return rows.getFirst();
     }
 
     private static String clean(String value,int max){
