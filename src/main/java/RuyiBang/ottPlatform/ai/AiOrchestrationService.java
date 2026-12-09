@@ -63,6 +63,11 @@ public class AiOrchestrationService {
         };
     }
 
+    /** Search results may be sent to another provider only when the account's terms permit it. */
+    public boolean searchResultTransferAllowed(){
+        return Boolean.parseBoolean(setting(Provider.BRAVE,"ALLOW_TEXT_PROVIDER_TRANSFER"));
+    }
+
     public String cloudflareAccountId(){
         return env.getProperty("CLOUDFLARE_ACCOUNT_ID", "").strip();
     }
@@ -81,13 +86,13 @@ public class AiOrchestrationService {
     }
 
     public List<Route> routes(Capability capability) {
-        if (!enabled() || capability == Capability.TEXT) return List.of();
+        if (!enabled()) return List.of();
         List<Route> routes = new ArrayList<>();
         List<Provider> order = switch(capability){
             case SEARCH -> List.of(Provider.BRAVE);
             case IMAGE -> List.of(Provider.CLOUDFLARE);
             case VISION -> List.of(Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER, Provider.OPENAI, Provider.ANTHROPIC);
-            case TEXT -> List.of();
+            case TEXT -> List.of(Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER, Provider.OPENAI, Provider.ANTHROPIC);
         };
         for (Provider provider : order) {
             String model = capability == Capability.SEARCH ? "" : setting(provider, capability.name() + "_MODEL");
