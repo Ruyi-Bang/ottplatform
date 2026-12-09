@@ -185,6 +185,21 @@ public class StarClosetPublishedController {
         return groups.getFirst();
     }
 
+    public record SocialHandle(String platform,String handle,boolean verified) {}
+
+    @GetMapping("/public/starcloset/catalog/celebrities/social-handles")
+    @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
+    public List<SocialHandle> celebritySocialHandles(@RequestParam String name) {
+        // Resolve only publicly visible celebrities; never expose internal ingestion flags.
+        CelebrityGroup group=celebrityProfile(name);
+        return jdbc.query("""
+            SELECT platform,handle,verified FROM public.starcloset_celebrity_social_handle
+            WHERE celebrity_id=? AND platform='instagram'
+              AND handle ~ '^[A-Za-z0-9_.]{1,30}$'
+            ORDER BY verified DESC,normalized_handle LIMIT 20
+            """,(rs,n)->new SocialHandle(rs.getString(1),rs.getString(2),rs.getBoolean(3)),group.celebrityId());
+    }
+
     @GetMapping("/public/starcloset/catalog/events")
     public List<EventGroup> events(@RequestParam(defaultValue="") String celebrity,@RequestParam(required=false) UUID celebrityId,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="24") int size) {
