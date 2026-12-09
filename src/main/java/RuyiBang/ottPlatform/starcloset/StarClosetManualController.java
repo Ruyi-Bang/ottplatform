@@ -120,10 +120,14 @@ public class StarClosetManualController {
         @Size(max = 100) String color,
         @Size(max = 500) String notes,
         @NotNull @Valid CropRegion crop,
-        @Valid DraftRetailerMatch retailerMatch
+        @Valid DraftRetailerMatch retailerMatch,
+        Boolean metadataOnly
     ) {
         public ItemSelection(Category category,String itemName,String brand,String color,String notes,CropRegion crop){
-            this(category,itemName,brand,color,notes,crop,null);
+            this(category,itemName,brand,color,notes,crop,null,null);
+        }
+        public ItemSelection(Category category,String itemName,String brand,String color,String notes,CropRegion crop,DraftRetailerMatch retailerMatch){
+            this(category,itemName,brand,color,notes,crop,retailerMatch,null);
         }
     }
 
