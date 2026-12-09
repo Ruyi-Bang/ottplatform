@@ -117,13 +117,23 @@ public class StarClosetEventResearchService {
             if(field.equals("eventName")&&(!original.eventName().isBlank()||value.length()>200))continue;
             if(field.equals("eventDate")){
                 if(original.eventDate()!=null||!value.matches("\\d{4}-\\d{2}-\\d{2}"))continue;
-                try{if(LocalDate.parse(value).isAfter(LocalDate.now(ZoneOffset.UTC)))continue;}catch(java.time.DateTimeException ex){continue;}
+                try{LocalDate date=LocalDate.parse(value);if(date.isAfter(LocalDate.now(ZoneOffset.UTC))||!dateOccursInQuote(date,quote))continue;}catch(java.time.DateTimeException ex){continue;}
             }
             if(field.equals("eventType")&&(!TYPES.contains(value)||TYPES.contains(original.eventType())))continue;
             if((field.equals("location")||field.equals("seoTitle"))&&value.length()>200)continue;
             seen.add(field);accepted.add(new Suggestion(field,value,source,quote));
         }
         return List.copyOf(accepted);
+    }
+    // Conservative literal date match: do not accept an unrelated valid quote as evidence of a date.
+    static boolean dateOccursInQuote(LocalDate date,String quote){
+        String lower=quote.toLowerCase(Locale.ROOT);
+        for(String pattern:List.of("uuuu-MM-dd","MMMM d, uuuu","MMMM d uuuu","d MMMM uuuu",
+            "MMM d, uuuu","MMM d uuuu","d MMM uuuu")){
+            String formatted=date.format(java.time.format.DateTimeFormatter.ofPattern(pattern,Locale.ENGLISH)).toLowerCase(Locale.ROOT);
+            if(java.util.regex.Pattern.compile("(?<![\\p{L}\\p{N}])"+java.util.regex.Pattern.quote(formatted)+"(?![\\p{L}\\p{N}])").matcher(lower).find())return true;
+        }
+        return false;
     }
     private static String clean(Object value,int max){
         if(!(value instanceof String s))return "";
