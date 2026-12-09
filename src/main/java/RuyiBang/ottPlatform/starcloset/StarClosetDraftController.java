@@ -62,7 +62,7 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true);
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true);
     }
 
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -90,7 +90,7 @@ public class StarClosetDraftController {
                 reusablePhoto=compressJpeg(source,2400,900*1024).bytes();
                 coverPreview=eventId==null?reusablePhoto:null;
                 coverThumbnail=eventId==null?compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes():null;
-                extracted=metadataOnly?List.of():prepareItems(request,source,true);
+                extracted=prepareCroppedItems(request,source,metadataOnly);
             }finally{source.flush();}
             long processingMs=elapsedMs(processingStart),writeStart=System.nanoTime();
             UUID targetId = eventId==null?UUID.randomUUID():eventId;
@@ -143,7 +143,7 @@ public class StarClosetDraftController {
                     if(linked!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Ingestion candidate could not be linked to this celebrity.");
                 }
                 storeSourcePhoto(photoId,targetId,sourceUrl,request.photoCredit(),request.mediaRights(),reusablePhoto);
-                if(metadataOnly)storeMetadataItems(targetId,photoId,request.items());
+                storeMetadataItems(targetId,photoId,request.items().stream().filter(i->metadataMode(i,metadataOnly)).toList());
                 for(PreparedItem prepared:extracted){
                     ItemSelection item=prepared.selection();
                     CropRegion region=item.crop();
@@ -158,6 +158,7 @@ public class StarClosetDraftController {
                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,itemId,targetId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
                         region.x(),region.y(),region.width(),region.height(),prepared.image().width(),prepared.image().height(),picture,thumb,imageKey,thumbKey,photoId);
+                    saveInlineMatch(itemId,item);
                 }
             });
             long writeMs=elapsedMs(writeStart),readStart=System.nanoTime();
@@ -167,6 +168,24 @@ public class StarClosetDraftController {
         } finally { slots.release(); }
     }
 
+
+    private static boolean metadataMode(ItemSelection item,boolean legacyDefault) {
+        return item.metadataOnly()==null?legacyDefault:item.metadataOnly();
+    }
+    private static List<PreparedItem> prepareCroppedItems(ExtractRequest request,BufferedImage source,boolean legacyDefault) {
+        var cropped=request.items().stream().filter(item->!metadataMode(item,legacyDefault)).toList();
+        if(cropped.isEmpty())return List.of();
+        return prepareItems(new ExtractRequest(request.celebrity(),request.event(),request.eventDate(),request.sourceUrl(),
+            request.photoCredit(),request.mediaRights(),request.mediaPermissionConfirmed(),cropped),source,true);
+    }
+    private void saveInlineMatch(UUID id,ItemSelection item) {
+        var match=item.retailerMatch();
+        if(match==null)return;
+        String url=validateHttps(match.retailerUrl()).toASCIIString();
+        String evidence=match.evidence()==null?"":match.evidence().strip();
+        jdbc.update("UPDATE starcloset_item_draft SET retailer_url=?,match_type=?,match_evidence=? WHERE id=?",
+            url,match.matchType().name(),evidence,id);
+    }
 
     private void storeMetadataItems(UUID eventId,UUID photoId,List<ItemSelection> items) {
         for(ItemSelection item:items){
@@ -292,8 +311,8 @@ public class StarClosetDraftController {
                 List<PreparedItem> extracted;
                 long processingStart=System.nanoTime();
                 try {
-                    extracted=metadataOnly?List.of():prepareItems(new ExtractRequest(event.celebrity(),event.event(),event.eventDate(),
-                        photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),true,request.items()),image,true);
+                    extracted=prepareCroppedItems(new ExtractRequest(event.celebrity(),event.event(),event.eventDate(),
+                        photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),true,request.items()),image,metadataOnly);
                 }finally{image.flush();}
                 log.info("StarCloset saved photo preparation: items={}, processingMs={}",extracted.size(),elapsedMs(processingStart));
                 UUID sourceId;
@@ -302,7 +321,7 @@ public class StarClosetDraftController {
                     sourceId=UUID.randomUUID();
                     storeSourcePhoto(sourceId,eventId,photo.sourceUrl(),photo.photoCredit(),photo.mediaRights(),saved.bytes());
                 }else sourceId=UUID.fromString(photoId);
-                if(metadataOnly)storeMetadataItems(eventId,sourceId,request.items());
+                storeMetadataItems(eventId,sourceId,request.items().stream().filter(i->metadataMode(i,metadataOnly)).toList());
                 for(PreparedItem prepared:extracted){
                     ItemSelection item=prepared.selection();
                     CropRegion region=item.crop();UUID itemId=UUID.randomUUID();
@@ -316,6 +335,7 @@ public class StarClosetDraftController {
                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,itemId,eventId,item.category().name(),item.itemName(),item.brand(),item.color(),item.notes(),
                         region.x(),region.y(),region.width(),region.height(),prepared.image().width(),prepared.image().height(),picture,thumb,imageKey,thumbKey,sourceId);
+                    saveInlineMatch(itemId,item);
                 }
             });
             DraftDetail result=detail(eventId);
