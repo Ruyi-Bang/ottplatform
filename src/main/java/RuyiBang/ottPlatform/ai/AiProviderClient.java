@@ -55,6 +55,40 @@ public class AiProviderClient {
         return Optional.ofNullable(client.postForObject(endpoint,new HttpEntity<>(body,headers),JsonNode.class));
     }
 
+    /** Text-to-image only: no source photograph, retailer credentials or personal details leave the service. */
+    public Optional<byte[]> generateImage(Route route,String prompt) {
+        if(route.provider()!=Provider.CLOUDFLARE || route.capability()!=Capability.IMAGE ||
+            !FLUX_MODEL.equals(route.model()) || prompt==null || prompt.isBlank() || prompt.length()>2048)
+            return Optional.empty();
+        String account=orchestration.cloudflareAccountId();
+        if(!account.matches("[a-fA-F0-9]{32}") || !orchestration.reserve(route))return Optional.empty();
+        var uri=java.net.URI.create("https://api.cloudflare.com/client/v4/accounts/"+account+"/ai/run/"+FLUX_MODEL);
+        HttpHeaders headers=new HttpHeaders();
+        headers.setBearerAuth(orchestration.credential(route.provider()));
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        // Bound the response before parsing. Never fetch arbitrary returned URLs.
+        byte[] response=client.execute(uri,HttpMethod.POST,request->{
+            request.getHeaders().putAll(headers);
+            var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+            mapper.writeValue(request.getBody(),Map.of("prompt",prompt,"steps",4));
+        },reply->reply.getBody().readNBytes(8*1024*1024+1));
+        if(response==null||response.length>8*1024*1024)return Optional.empty();
+        try{
+            JsonNode json=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response);
+            if(json==null||!json.path("success").asBoolean(false))return Optional.empty();
+            return decodeGeneratedImage(json.path("result").path("image").asText(""));
+        }catch(IOException ex){return Optional.empty();}
+    }
+
+    static Optional<byte[]> decodeGeneratedImage(String encoded){
+        if(encoded==null||encoded.isBlank()||encoded.length()>7*1024*1024)return Optional.empty();
+        try{
+            byte[] image=Base64.getDecoder().decode(encoded);
+            return image.length>0&&image.length<=5*1024*1024?Optional.of(image):Optional.empty();
+        }catch(IllegalArgumentException ex){return Optional.empty();}
+    }
+
     public Optional<Map<?,?>> search(Route route,String query) {
         if(route.provider()!=Provider.BRAVE || route.capability()!=Capability.SEARCH || query==null ||
             query.isBlank() || query.length()>1500 || !orchestration.reserve(route)) return Optional.empty();
