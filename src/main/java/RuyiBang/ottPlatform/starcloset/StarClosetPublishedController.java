@@ -52,7 +52,7 @@ public class StarClosetPublishedController {
     public record PublishedItem(UUID id, UUID eventId, String celebrity, String event,
         LocalDate eventDate, String sourceUrl, String photoCredit, Category category,
         String itemName, String brand, String color, String description, int imageWidth,
-        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType, String slug) {}
+        int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType, String slug, boolean metadataOnly) {}
     public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID coverId,UUID coverEventId,UUID celebrityId,String slug) {}
     public record EventGroup(UUID id,String event,LocalDate eventDate,long itemCount,UUID coverId,UUID coverEventId,String slug) {}
 
@@ -138,7 +138,7 @@ public class StarClosetPublishedController {
             SELECT md5(coalesce(string_agg(jsonb_build_array(
                 p.id,p.event_id,p.celebrity,p.event_name,p.event_date,p.category,p.item_name,p.brand,
                 p.color,p.description,p.source_url,p.photo_credit,p.image_width,p.image_height,p.published_at,
-                i.retailer_url,i.match_type,i.image_object_key,i.thumbnail_object_key,
+                i.retailer_url,i.match_type,i.image_object_key,i.thumbnail_object_key,i.metadata_only,
                 m.id,m.display_name,m.normalized_name,m.preferred_cover_event_id,e.created_at,
                 c.public_approved,CASE WHEN c.public_approved THEN c.updated_at END
             )::text,chr(10) ORDER BY p.id),'')) FROM public.starcloset_published_item p
@@ -162,7 +162,7 @@ public class StarClosetPublishedController {
         String term=q==null?"":q.strip().toLowerCase(java.util.Locale.ROOT);
         String cat=category==null?"":category.name();
         return jdbc.query(PUBLIC_ITEM_SLUGS+"""
-            SELECT p.*,i.retailer_url,i.match_type FROM named_items p
+            SELECT p.*,i.retailer_url,i.match_type,i.metadata_only FROM named_items p
             JOIN starcloset_item_draft i ON i.id=p.id
             WHERE (?='' OR p.category=?) AND
               (?='' OR strpos(lower(p.celebrity||' '||p.event_name||' '||p.item_name||' '||coalesce(p.brand,'')),?)>0)
@@ -337,7 +337,7 @@ public class StarClosetPublishedController {
     public PublishedItem itemProfile(@RequestParam UUID eventId,@RequestParam String item) {
         if(item.isBlank()||item.length()>180)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid item");
         var rows=jdbc.query(PUBLIC_ITEM_SLUGS+"""
-            SELECT p.*,i.retailer_url,i.match_type FROM named_items p JOIN starcloset_item_draft i ON i.id=p.id
+            SELECT p.*,i.retailer_url,i.match_type,i.metadata_only FROM named_items p JOIN starcloset_item_draft i ON i.id=p.id
             WHERE p.slug=lower(?) OR p.id::text=lower(?) LIMIT 1
             """,(rs,n)->map(rs),eventId,eventId,item,item);
         if(rows.isEmpty())throw notFound();
@@ -346,15 +346,15 @@ public class StarClosetPublishedController {
 
     private PublishedItem load(UUID id) {
         UUID eventId=jdbc.query("SELECT event_id FROM starcloset_published_item WHERE id=?",(rs,n)->rs.getObject(1,UUID.class),id).stream().findFirst().orElseThrow(StarClosetPublishedController::notFound);
-        var rows=jdbc.query(PUBLIC_ITEM_SLUGS+"SELECT p.*,i.retailer_url,i.match_type FROM named_items p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?",(rs,n)->map(rs),eventId,eventId,id);
+        var rows=jdbc.query(PUBLIC_ITEM_SLUGS+"SELECT p.*,i.retailer_url,i.match_type,i.metadata_only FROM named_items p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?",(rs,n)->map(rs),eventId,eventId,id);
         if(rows.isEmpty()) throw notFound();
         return rows.getFirst();
     }
 
     private ResponseEntity<byte[]> picture(UUID id,boolean small) {
         String sql=small?
-            "SELECT i.thumbnail_bytes,i.thumbnail_object_key FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?":
-            "SELECT i.image_bytes,i.image_object_key FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=?";
+            "SELECT i.thumbnail_bytes,i.thumbnail_object_key FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=? AND NOT i.metadata_only":
+            "SELECT i.image_bytes,i.image_object_key FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id WHERE p.id=? AND NOT i.metadata_only";
         var rows=jdbc.query(sql,(rs,n)->storage.read(rs.getString(2),rs.getBytes(1)),id);
         if(rows.isEmpty()) throw notFound();
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG)
@@ -368,7 +368,7 @@ public class StarClosetPublishedController {
             rs.getString("event_name"),rs.getObject("event_date",LocalDate.class),rs.getString("source_url"),
             rs.getString("photo_credit"),Category.valueOf(rs.getString("category")),rs.getString("item_name"),
             rs.getString("brand"),rs.getString("color"),rs.getString("description"),rs.getInt("image_width"),
-            rs.getInt("image_height"),base+"/image",base+"/thumbnail",safeRetailer(rs.getString("retailer_url")),rs.getString("match_type"),rs.getString("slug"));
+            rs.getInt("image_height"),rs.getBoolean("metadata_only")?null:base+"/image",rs.getBoolean("metadata_only")?null:base+"/thumbnail",safeRetailer(rs.getString("retailer_url")),rs.getString("match_type"),rs.getString("slug"),rs.getBoolean("metadata_only"));
     }
 
     private static String safeRetailer(String value) {
