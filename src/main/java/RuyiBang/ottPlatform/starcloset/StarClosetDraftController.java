@@ -60,6 +60,11 @@ public class StarClosetDraftController {
     public record ItemEdit(@NotNull Category category, @NotBlank @Size(max=150) String itemName,
         @Size(max=100) String brand, @Size(max=100) String color, @Size(max=500) String notes) {}
 
+    @GetMapping("/media-capabilities")
+    public java.util.Map<String,Boolean> mediaCapabilities() {
+        return java.util.Map.of("metadataOnly",true);
+    }
+
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
