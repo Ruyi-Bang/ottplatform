@@ -104,6 +104,45 @@ public class StarClosetPublishedController {
         });
     }
 
+    public record BatchPublishRequest(
+        @AssertTrue boolean publicationRightsConfirmed,
+        @AssertTrue boolean editorialReviewConfirmed,
+        @NotNull @Size(min=1,max=100) List<@NotNull UUID> itemIds,
+        boolean coverPublicationRightsConfirmed
+    ) {}
+    public record BatchPublishResponse(int publishedCount) {}
+
+    // One transaction: either the entire explicitly reviewed selection is published, or none is.
+    @PutMapping("/api/starcloset/manual/drafts/{eventId}/publish-items")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @SecurityRequirement(name="bearerAuth")
+    public BatchPublishResponse publishItems(@PathVariable UUID eventId,@Valid @RequestBody BatchPublishRequest request) {
+        return transaction.execute(status -> {
+            var ids=request.itemIds().stream().distinct().sorted().toList();
+            if(ids.size()!=request.itemIds().size())
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Duplicate item IDs");
+            var descriptions=new java.util.LinkedHashMap<UUID,String>();
+            for(UUID id:ids){
+                var rows=jdbc.query("""
+                    SELECT coalesce(nullif(btrim(i.public_description),''),i.item_name) AS description
+                    FROM starcloset_item_draft i
+                    WHERE i.id=? AND i.event_id=?
+                      AND NOT EXISTS (SELECT 1 FROM starcloset_published_item p WHERE p.id=i.id)
+                    FOR UPDATE OF i
+                    """,(rs,n)->rs.getString("description"),id,eventId);
+                if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.CONFLICT,"An item is no longer an unpublished draft for this event. Refresh and review again.");
+                if(rows.getFirst()==null||rows.getFirst().isBlank())
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Each item requires a name or description");
+                descriptions.put(id,rows.getFirst());
+            }
+            for(var entry:descriptions.entrySet()){
+                // The existing single-item publication joins the enclosing REQUIRED transaction.
+                publish(entry.getKey(),new PublishRequest(true,true,entry.getValue(),null,request.coverPublicationRightsConfirmed()));
+            }
+            return new BatchPublishResponse(ids.size());
+        });
+    }
+
     @DeleteMapping("/api/starcloset/manual/drafts/items/{itemId}/publish")
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     @SecurityRequirement(name="bearerAuth")
