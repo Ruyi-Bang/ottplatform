@@ -54,7 +54,7 @@ public class StarClosetPublishedController {
         String itemName, String brand, String color, String description, int imageWidth,
         int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType) {}
     public record CelebrityGroup(String key,String celebrity,long eventCount,long itemCount,UUID coverId,UUID coverEventId,UUID celebrityId,String slug) {}
-    public record EventGroup(UUID id,String event,LocalDate eventDate,long itemCount,UUID coverId,UUID coverEventId) {}
+    public record EventGroup(UUID id,String event,LocalDate eventDate,long itemCount,UUID coverId,UUID coverEventId,String slug) {}
 
     @PutMapping("/api/starcloset/manual/drafts/items/{itemId}/publish")
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
@@ -200,24 +200,58 @@ public class StarClosetPublishedController {
             """,(rs,n)->new SocialHandle(rs.getString(1),rs.getString(2),rs.getBoolean(3)),group.celebrityId());
     }
 
+    // Keep event slugs independent of mutable retailer matches. Include the date to distinguish recurring events.
+    private static final String PUBLIC_EVENT_GROUPS = """
+        WITH events AS (
+            SELECT p.event_id,min(p.event_name) AS event_name,max(p.event_date) AS event_date,
+              count(*) AS item_count,(array_agg(p.id ORDER BY p.published_at DESC,p.id DESC))[1] AS cover_id,
+              CASE WHEN bool_or(c.public_approved) THEN p.event_id ELSE NULL END AS cover_event_id,
+              (array_agg(p.brand ORDER BY p.id) FILTER (WHERE p.category='APPAREL' AND p.brand IS NOT NULL
+                  AND lower(btrim(p.brand)) NOT IN ('','unknown','unbranded','n/a')))[1] AS primary_brand
+            FROM starcloset_published_item p JOIN starcloset_event_draft e ON e.id=p.event_id
+            LEFT JOIN starcloset_event_cover c ON c.event_id=p.event_id
+            WHERE e.celebrity_id=?
+            GROUP BY p.event_id
+        ), bases AS (
+            SELECT events.*,coalesce(nullif(trim(both '-' from regexp_replace(lower(event_name),'[^a-z0-9]+','-','g')),''),'event')
+                ||'-'||event_date::text AS base_slug,
+                nullif(trim(both '-' from regexp_replace(lower(coalesce(primary_brand,'')),'[^a-z0-9]+','-','g')),'') AS brand_slug
+            FROM events
+        ), public_events AS (
+            SELECT bases.*, base_slug
+                ||CASE WHEN count(*) OVER (PARTITION BY base_slug)>1 THEN '--'||event_id::text ELSE '' END AS stable_slug
+            FROM bases
+        ), named_events AS (
+            SELECT public_events.*,stable_slug||coalesce('/brand/'||brand_slug,'') AS slug FROM public_events
+        )
+        """;
+
+    private static EventGroup eventGroup(java.sql.ResultSet rs,int row) throws java.sql.SQLException {
+        return new EventGroup(rs.getObject("event_id",UUID.class),rs.getString("event_name"),
+            rs.getObject("event_date",LocalDate.class),rs.getLong("item_count"),rs.getObject("cover_id",UUID.class),
+            rs.getObject("cover_event_id",UUID.class),rs.getString("slug"));
+    }
+
     @GetMapping("/public/starcloset/catalog/events")
     public List<EventGroup> events(@RequestParam(defaultValue="") String celebrity,@RequestParam(required=false) UUID celebrityId,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="24") int size) {
         checkPage(page,size);
-        if((celebrityId==null&&celebrity.isBlank())||celebrity.length()>150)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid celebrity");
-        return jdbc.query("""
-            SELECT p.event_id,min(p.event_name) AS event_name,max(p.event_date) AS event_date,
-              count(*) AS item_count,(array_agg(p.id ORDER BY p.published_at DESC,p.id DESC))[1] AS cover_id,
-              CASE WHEN bool_or(c.public_approved) THEN p.event_id ELSE NULL END AS cover_event_id
-            FROM starcloset_published_item p JOIN starcloset_event_draft e ON e.id=p.event_id
-            JOIN starcloset_celebrity m ON m.id=e.celebrity_id
-            LEFT JOIN starcloset_event_cover c ON c.event_id=p.event_id
-            WHERE (CAST(? AS uuid) IS NOT NULL AND m.id=CAST(? AS uuid))
-               OR (CAST(? AS uuid) IS NULL AND m.normalized_name=lower(btrim(regexp_replace(?, '[[:space:]]+', ' ', 'g'))))
-            GROUP BY p.event_id ORDER BY max(p.event_date) DESC,p.event_id LIMIT ? OFFSET ?
-            """,(rs,n)->new EventGroup(rs.getObject("event_id",UUID.class),rs.getString("event_name"),
-              rs.getObject("event_date",LocalDate.class),rs.getLong("item_count"),rs.getObject("cover_id",UUID.class),rs.getObject("cover_event_id",UUID.class)),
-              celebrityId,celebrityId,celebrityId,celebrity,size,(long)page*size);
+        if((celebrityId==null&&celebrity.isBlank())||celebrity.length()>200)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid celebrity");
+        UUID personId=celebrityId==null?celebrityProfile(celebrity).celebrityId():celebrityId;
+        return jdbc.query(PUBLIC_EVENT_GROUPS+"""
+            SELECT * FROM named_events ORDER BY event_date DESC,event_id LIMIT ? OFFSET ?
+            """,StarClosetPublishedController::eventGroup,personId,size,(long)page*size);
+    }
+
+    @GetMapping("/public/starcloset/catalog/events/profile")
+    public EventGroup eventProfile(@RequestParam String celebrity,@RequestParam String event) {
+        if(event.isBlank()||event.length()>350)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid event");
+        UUID personId=celebrityProfile(celebrity).celebrityId();
+        var groups=jdbc.query(PUBLIC_EVENT_GROUPS+"""
+            SELECT * FROM named_events WHERE stable_slug=lower(?) OR event_id::text=lower(?) LIMIT 1
+            """,StarClosetPublishedController::eventGroup,personId,event,event);
+        if(groups.isEmpty())throw notFound();
+        return groups.getFirst();
     }
 
     @GetMapping(value="/public/starcloset/catalog/events/{eventId}/cover",produces=MediaType.IMAGE_JPEG_VALUE)
