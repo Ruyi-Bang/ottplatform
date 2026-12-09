@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.*;
@@ -47,7 +48,7 @@ public class StarClosetAiOrchestrationService {
         // is supported in this version, regardless of credentials.
         return switch (provider) {
             case OPENAI, ANTHROPIC -> false;
-            case OPENROUTER -> model.endsWith(":free") || model.equals("openrouter/free");
+            case OPENROUTER -> model.endsWith(":free");
             case GEMINI, GROQ -> !model.isBlank();
             case BRAVE -> model.isEmpty();
         };
@@ -93,7 +94,7 @@ public class StarClosetAiOrchestrationService {
                 }
                 return true;
             }));
-        } catch (DataAccessException ex) {
+        } catch (DataAccessException | TransactionException ex) {
             // Missing schema, unavailable DB, or failed reservation: never call a provider.
             return false;
         }
