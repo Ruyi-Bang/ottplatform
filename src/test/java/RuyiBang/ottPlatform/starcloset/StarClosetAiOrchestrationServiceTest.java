@@ -76,4 +76,14 @@ class StarClosetAiOrchestrationServiceTest {
         assertTrue(service(c).routes(Capability.IMAGE).isEmpty());
     }
 
+    @Test void paidTestsDoNotLeakIntoNormalRouting(){
+        var c=config("OPENAI","configured-model");
+        c.put("AI_OPENAI_TEXT_MODEL","configured-text-model");
+        c.put("AI_PAID_TEST_ENABLED","true");
+        c.put("AI_OPENAI_TEST_COST_VERIFIED","true");
+        c.put("AI_OPENAI_TEST_MAX_REQUEST_CENTS","10");
+        assertTrue(service(c).routes(Capability.TEXT).isEmpty());
+        assertTrue(service(c).routes(Capability.VISION).isEmpty());
+        assertFalse(service(c).reserve(new Route(Provider.OPENAI,"configured-text-model",Capability.TEXT)));
+    }
 }
