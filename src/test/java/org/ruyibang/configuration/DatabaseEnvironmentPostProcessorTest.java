@@ -35,4 +35,12 @@ class DatabaseEnvironmentPostProcessorTest {
         assertEquals("https://example.invalid",environment.getProperty("tmdb.url"));
         assertEquals("false",environment.getProperty("AI_SERVICE_ENABLED"));
     }
+    @Test void dedicatedConnectionRejectsEmbeddedCredentialsAndTlsOverrides(){
+        assertTrue(ConfigurationDatabase.validUrl("jdbc:postgresql://example.invalid/neondb"));
+        assertTrue(ConfigurationDatabase.validUrl("jdbc:postgresql://example.invalid:5432/neondb"));
+        assertFalse(ConfigurationDatabase.validUrl("jdbc:postgresql://example.invalid/neondb?sslmode=disable"));
+        assertFalse(ConfigurationDatabase.validUrl("jdbc:postgresql://user:password@example.invalid/neondb"));
+        assertFalse(ConfigurationDatabase.validUrl("jdbc:postgresql://example.invalid,other.invalid/neondb"));
+        assertFalse(ConfigurationDatabase.validUrl("jdbc:mysql://example.invalid/neondb"));
+    }
 }
