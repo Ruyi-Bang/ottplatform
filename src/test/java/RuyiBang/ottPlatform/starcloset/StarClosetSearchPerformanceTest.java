@@ -39,9 +39,9 @@ class StarClosetSearchPerformanceTest {
     }
 
     @Test void inspectionAcceptsOnlyPublicCanonicalPaths(){
-        for(String path:new String[]{"/catalog","/about","/celebrity/example","/celebrity/example/event/awards/brand/example/item/dress"})
+        for(String path:new String[]{"/catalog","/brands","/brand/torani","/brand/label--612d62","/about","/celebrity/example","/celebrity/example/event/awards/brand/example/item/dress"})
             assertTrue(StarClosetSearchPerformanceController.validInspectionPath(path),path);
-        for(String path:new String[]{"https://other.example/catalog","//other.example","/admin","/catalog?x=1","/catalog/","/celebrity/../admin","/celebrity/a%2fb","/celebrity/a#x","/celebrity/"+"a".repeat(513)})
+        for(String path:new String[]{"https://other.example/catalog","//other.example","/admin","/catalog?x=1","/catalog/","/celebrity/../admin","/celebrity/a%2fb","/celebrity/a#x","/brand/../admin","/brand/torani?x=1","/brands/","/celebrity/"+"a".repeat(513)})
             assertFalse(StarClosetSearchPerformanceController.validInspectionPath(path),path);
     }
     @Test void inspectionPreservesGoogleStatusAndMissingFields() throws Exception{
