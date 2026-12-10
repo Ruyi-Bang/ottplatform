@@ -19,8 +19,16 @@ RUN chmod +x ./gradlew && ./gradlew --version
 # 3) Copy the rest of the sources
 COPY src src
 
-# 4) Build the jar (skip tests if you like: add -x test)
-RUN ./gradlew --no-daemon clean bootJar
+# 4) Gate releases on the focused offline StarCloset unit tests. No provider or database calls.
+RUN ./gradlew --no-daemon clean test \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetCatalogCacheRefreshTest' \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetRetailerRankingTest' \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetIngestionQualityTest' \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetEventResearchStateTest' \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetVisionStateTest' \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetThumbnailGenerationStateTest' \
+    --tests 'RuyiBang.ottPlatform.starcloset.StarClosetSocialCaptionTest' \
+    bootJar
 
 # ----- run stage -----
 FROM eclipse-temurin:21-jre
