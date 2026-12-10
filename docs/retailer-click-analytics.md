@@ -19,3 +19,7 @@ The admin report returns current UTC day-inclusive 7/28/90-day totals and up to 
 ## Retention readiness
 
 The administrator-only `GET /api/starcloset/manual/analytics/retention-status` reports the earliest aggregate date and number of aggregate rows older than the latest 90 UTC dates. It never deletes data or schedules a job. Unavailable checks return null rather than zero; an empty table is not evidence that daily maintenance is configured. Confirm a separately authorized maintenance schedule, restricted role, successful executions, and host/backup retention before collection activation. Do not use the application runtime role to grant itself deletion rights.
+
+## Maintenance implementation
+
+The staged SQL file `docs/sql/starcloset-retailer-retention.sql` creates a private no-argument cleanup function that removes only aggregate rows outside the most recent 90 UTC calendar dates. It does not schedule or run the function. The isolated PostgreSQL workflow checks the cutoff, rejects direct deletion by the restricted maintenance role and rejects cleanup execution by the application role. The production scheduler must use a separate approved maintenance identity; grant only schema USAGE and EXECUTE on that function. Check scheduler compatibility with database compute suspension and potential hosting cost. Do not install an extension, create a paid service, or schedule production deletion without explicit authorization for that target. Validate the first successful run and ongoing schedule before enabling collection.

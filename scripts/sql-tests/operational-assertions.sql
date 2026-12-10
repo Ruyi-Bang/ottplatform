@@ -77,11 +77,37 @@ BEGIN
     END;
 END $$;
 RESET ROLE;
--- Test retention as fixture owner, not the application role.
+-- Test restricted maintenance on synthetic data only.
+CREATE ROLE analytics_fixture_maintenance NOLOGIN;
+GRANT USAGE ON SCHEMA starcloset_maintenance TO analytics_fixture_maintenance;
+GRANT EXECUTE ON FUNCTION starcloset_maintenance.prune_retailer_click_aggregates() TO analytics_fixture_maintenance;
 INSERT INTO starcloset_retailer_click_daily VALUES
 ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-90,'expired','EXACT',1),
 ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-89,'retained','EXACT',1);
-DELETE FROM starcloset_retailer_click_daily WHERE day < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-89;
+SET ROLE analytics_fixture_app;
+DO $$ BEGIN
+    BEGIN
+        PERFORM starcloset_maintenance.prune_retailer_click_aggregates();
+        RAISE EXCEPTION 'App may execute maintenance';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+RESET ROLE;
+SET ROLE analytics_fixture_maintenance;
+DO $$ BEGIN
+    BEGIN
+        DELETE FROM public.starcloset_retailer_click_daily;
+        RAISE EXCEPTION 'Maintenance login may delete directly';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    IF starcloset_maintenance.prune_retailer_click_aggregates()<>1 THEN
+        RAISE EXCEPTION 'Expected exactly one expired aggregate removed';
+    END IF;
+    IF starcloset_maintenance.prune_retailer_click_aggregates()<>0 THEN
+        RAISE EXCEPTION 'Repeated cleanup is not idempotent';
+    END IF;
+END $$;
+RESET ROLE;
 DO $$ BEGIN
     IF EXISTS(SELECT 1 FROM starcloset_retailer_click_daily WHERE brand='expired')
       OR NOT EXISTS(SELECT 1 FROM starcloset_retailer_click_daily WHERE brand='retained') THEN
