@@ -127,10 +127,18 @@ public class AiOrchestrationService {
         String verificationUntil, int dailyLimit, int monthlyLimit, Integer dailyAttempts,
         Integer monthlyAttempts, List<Route> routes, String status,int verifiedDailyLimit,int verifiedMonthlyLimit,boolean localAllowanceEditable) {}
     public static final int TEST_BUDGET_MAX_CENTS=500;
-    public record TestingBudget(int limitCents,Integer reservedCents,Integer remainingCents,boolean paidTextReady,String status,Integer perRequestCeilingCents){}
-    public record Overview(boolean serviceEnabled, boolean freeTierOnly, int monthlyBudgetUsd,
+    public record TestingBudget(int limitCents,Integer reservedCents,Integer remainingCents,boolean paidTextReady,String status,Integer perRequestCeilingCents,boolean paidResearchEnabled,boolean paidTestingEnabled){}
+    public record Overview(boolean serviceEnabled, boolean freeTierOnly, double monthlyBudgetUsd,
         boolean ledgerAvailable, List<ProviderStatus> providers,TestingBudget testingBudget) {}
 
+    public boolean paidResearchEnabled(){
+        return Boolean.parseBoolean(env.getProperty("AI_PAID_RESEARCH_ENABLED","false"));
+    }
+    private boolean paidTestingEnabled(){
+        return Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"));
+    }
+    private boolean paidTextEnabled(){return paidResearchEnabled()||paidTestingEnabled();}
+    // Legacy setting and table names are retained for compatibility. Both modes share this one ceiling.
     private int testingBudgetLimit(){
         return cappedAllowance(TEST_BUDGET_MAX_CENTS,env.getProperty("AI_LOCAL_TEST_BUDGET_CENTS"));
     }
@@ -144,7 +152,7 @@ public class AiOrchestrationService {
         // Protected operator settings are separate from editable caps. No implicit fallback.
         String model=setting(Provider.OPENAI,"TEXT_MODEL");
         try{
-            if(!enabled()||!Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"))||
+            if(!enabled()||!paidTextEnabled()||
                 !Boolean.parseBoolean(setting(Provider.OPENAI,"ENABLED"))||
                 !Boolean.parseBoolean(setting(Provider.OPENAI,"TEST_COST_VERIFIED"))||
                 LocalDate.parse(setting(Provider.OPENAI,"VERIFIED_UNTIL")).isBefore(LocalDate.now(ZoneOffset.UTC))||
@@ -159,11 +167,11 @@ public class AiOrchestrationService {
         Integer used;
         try{
             used=jdbc.queryForObject("SELECT coalesce(max(reserved_cents),0) FROM starcloset_ai_test_budget WHERE month_start=?",Integer.class,LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1));
-        }catch(DataAccessException ex){return new TestingBudget(cap,null,null,false,"LEDGER_UNAVAILABLE",ceiling>0?ceiling:null);}
+        }catch(DataAccessException ex){return new TestingBudget(cap,null,null,false,"LEDGER_UNAVAILABLE",ceiling>0?ceiling:null,paidResearchEnabled(),paidTestingEnabled());}
         int remaining=Math.max(0,cap-used);
         boolean ready=configuredPaidTextTest().isPresent()&&remaining>=ceiling&&metricsTableAvailable();
-        String status=!Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"))?"DISABLED":configuredPaidTextTest().isEmpty()?"NOT_VERIFIED":remaining<ceiling?"BUDGET_EXHAUSTED":ready?"READY":"LEDGER_UNAVAILABLE";
-        return new TestingBudget(cap,used,remaining,ready,status,ceiling>0?ceiling:null);
+        String status=!paidTextEnabled()?"DISABLED":configuredPaidTextTest().isEmpty()?"NOT_VERIFIED":remaining<ceiling?"BUDGET_EXHAUSTED":ready?"READY":"LEDGER_UNAVAILABLE";
+        return new TestingBudget(cap,used,remaining,ready,status,ceiling>0?ceiling:null,paidResearchEnabled(),paidTestingEnabled());
     }
     public Optional<Route> paidTextTestRoute(){
         return testingBudget().paidTextReady()?configuredPaidTextTest():Optional.empty();
@@ -186,14 +194,14 @@ public class AiOrchestrationService {
                 .filter(r -> r.provider()==provider).toList();
             boolean key = !credential(provider).isBlank();
             String status = !key ? "NOT_CONFIGURED" : !enabled() ? "SERVICE_DISABLED" :
-                provider==Provider.OPENAI || provider==Provider.ANTHROPIC ? "PAID_BLOCKED" :
+                provider==Provider.OPENAI ? (paidTextEnabled()?"PAID_RESEARCH_SEPARATE":"PAID_BLOCKED") : provider==Provider.ANTHROPIC ? "PAID_BLOCKED" :
                 active.isEmpty() ? "NOT_VERIFIED" : !available ? "LEDGER_UNAVAILABLE" : !metricsAvailable ? "METRICS_LEDGER_UNAVAILABLE" : "ELIGIBLE";
             providers.add(new ProviderStatus(provider,key,Boolean.parseBoolean(setting(provider,"ENABLED")),
                 setting(provider,"VERIFIED_UNTIL"),limit(provider,"DAILY_LIMIT"),limit(provider,"MONTHLY_LIMIT"),
                 available?counts.getOrDefault(provider.name()+":DAY",0):null,
                 available?counts.getOrDefault(provider.name()+":MONTH",0):null,active,status,verifiedLimit(provider,"DAILY_LIMIT"),verifiedLimit(provider,"MONTHLY_LIMIT"),editableAllowance(provider)));
         }
-        return new Overview(enabled(),true,0,available,List.copyOf(providers),testingBudget());
+        return new Overview(enabled(),!paidResearchEnabled(),paidResearchEnabled()?testingBudgetLimit()/100.0:0,available,List.copyOf(providers),testingBudget());
     }
 
     private boolean metricsTableAvailable(){
