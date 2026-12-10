@@ -23,7 +23,18 @@ import java.util.*;
 public class StarClosetConfigurationController {
     private static final String SCOPE="OTTPLATFORM";
     private static final String WRITE_VIEW="ruyibang_config.ottplatform_environment_write";
-    private static final Set<String> WRITABLE=Set.of("CONTENT_COUNTRY","OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY",
+    private static final Set<String> WRITABLE=Set.of(
+        "AI_BRAVE_LOCAL_DAILY_LIMIT",
+        "AI_BRAVE_LOCAL_MONTHLY_LIMIT",
+        "AI_GEMINI_LOCAL_DAILY_LIMIT",
+        "AI_GEMINI_LOCAL_MONTHLY_LIMIT",
+        "AI_GROQ_LOCAL_DAILY_LIMIT",
+        "AI_GROQ_LOCAL_MONTHLY_LIMIT",
+        "AI_OPENROUTER_LOCAL_DAILY_LIMIT",
+        "AI_OPENROUTER_LOCAL_MONTHLY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_DAILY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT",
+        "CONTENT_COUNTRY","OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY",
         "OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY","CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID",
         "TMDB_AUTH_TOKEN","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET",
         "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN",
@@ -31,7 +42,18 @@ public class StarClosetConfigurationController {
         "SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM",
         "TMDB_URL","STARCLOSET_STORAGE_ACCESS_KEY","STARCLOSET_STORAGE_SECRET_KEY",
         "STARCLOSET_STORAGE_BUCKET","STARCLOSET_STORAGE_REGION");
-    private static final Set<String> OTT_KEYS=Set.of("CONTENT_COUNTRY","TMDB_URL","TMDB_AUTH_TOKEN","SECURITY_TOKEN_SECRET",
+    private static final Set<String> OTT_KEYS=Set.of(
+        "AI_BRAVE_LOCAL_DAILY_LIMIT",
+        "AI_BRAVE_LOCAL_MONTHLY_LIMIT",
+        "AI_GEMINI_LOCAL_DAILY_LIMIT",
+        "AI_GEMINI_LOCAL_MONTHLY_LIMIT",
+        "AI_GROQ_LOCAL_DAILY_LIMIT",
+        "AI_GROQ_LOCAL_MONTHLY_LIMIT",
+        "AI_OPENROUTER_LOCAL_DAILY_LIMIT",
+        "AI_OPENROUTER_LOCAL_MONTHLY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_DAILY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT",
+        "CONTENT_COUNTRY","TMDB_URL","TMDB_AUTH_TOKEN","SECURITY_TOKEN_SECRET",
         "OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY",
         "CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS",
         "SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM","SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE",
@@ -143,6 +165,7 @@ public class StarClosetConfigurationController {
     }
     static boolean validValue(String name,String value){
         if(name==null||!WRITABLE.contains(name)||value==null||value.isBlank()||value.indexOf(0)>=0)return false;
+        if(name.matches("AI_(BRAVE|GEMINI|GROQ|OPENROUTER|CLOUDFLARE)_LOCAL_(DAILY|MONTHLY)_LIMIT"))return value.matches("0|[1-9][0-9]{0,8}");
         try{return switch(name){
             case "CONTENT_COUNTRY" -> value.matches("[A-Z]{2}");
             case "TMDB_URL" -> "https://api.themoviedb.org/3/".equals(value);
