@@ -50,10 +50,10 @@ public final class DatabaseEnvironmentPostProcessor implements EnvironmentPostPr
                 connection.setReadOnly(true);
                 try(var statement=connection.prepareStatement("""
                     SELECT variable_name,encryption_version,nonce,encrypted_value
-                    FROM ruyibang_config.environment_variable
-                    WHERE service_name=? ORDER BY variable_name LIMIT 257
+                    FROM ruyibang_config.ottplatform_environment
+                    ORDER BY variable_name LIMIT 257
                     """)){
-                    statement.setQueryTimeout(10);statement.setString(1,SERVICE);
+                    statement.setQueryTimeout(10);
                     try(var rows=statement.executeQuery()){
                         while(rows.next()){
                             String name=rows.getString(1);
