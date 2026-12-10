@@ -23,7 +23,18 @@ import java.util.*;
 public class StarClosetConfigurationController {
     private static final String SCOPE="OTTPLATFORM";
     private static final String WRITE_VIEW="ruyibang_config.ottplatform_environment_write";
-    private static final Set<String> WRITABLE=Set.of("CONTENT_COUNTRY","OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY",
+    private static final Set<String> WRITABLE=Set.of(
+        "AI_BRAVE_LOCAL_DAILY_LIMIT",
+        "AI_BRAVE_LOCAL_MONTHLY_LIMIT",
+        "AI_GEMINI_LOCAL_DAILY_LIMIT",
+        "AI_GEMINI_LOCAL_MONTHLY_LIMIT",
+        "AI_GROQ_LOCAL_DAILY_LIMIT",
+        "AI_GROQ_LOCAL_MONTHLY_LIMIT",
+        "AI_OPENROUTER_LOCAL_DAILY_LIMIT",
+        "AI_OPENROUTER_LOCAL_MONTHLY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_DAILY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT",
+        "CONTENT_COUNTRY","OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY",
         "OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY","CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID",
         "TMDB_AUTH_TOKEN","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET",
         "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN",
@@ -31,7 +42,18 @@ public class StarClosetConfigurationController {
         "SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM",
         "TMDB_URL","STARCLOSET_STORAGE_ACCESS_KEY","STARCLOSET_STORAGE_SECRET_KEY",
         "STARCLOSET_STORAGE_BUCKET","STARCLOSET_STORAGE_REGION");
-    private static final Set<String> OTT_KEYS=Set.of("CONTENT_COUNTRY","TMDB_URL","TMDB_AUTH_TOKEN","SECURITY_TOKEN_SECRET",
+    private static final Set<String> OTT_KEYS=Set.of(
+        "AI_BRAVE_LOCAL_DAILY_LIMIT",
+        "AI_BRAVE_LOCAL_MONTHLY_LIMIT",
+        "AI_GEMINI_LOCAL_DAILY_LIMIT",
+        "AI_GEMINI_LOCAL_MONTHLY_LIMIT",
+        "AI_GROQ_LOCAL_DAILY_LIMIT",
+        "AI_GROQ_LOCAL_MONTHLY_LIMIT",
+        "AI_OPENROUTER_LOCAL_DAILY_LIMIT",
+        "AI_OPENROUTER_LOCAL_MONTHLY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_DAILY_LIMIT",
+        "AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT",
+        "CONTENT_COUNTRY","TMDB_URL","TMDB_AUTH_TOKEN","SECURITY_TOKEN_SECRET",
         "OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY",
         "CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS",
         "SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM","SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE",
@@ -55,7 +77,7 @@ public class StarClosetConfigurationController {
         this.jdbc.setQueryTimeout(10);
     }
     public record Entry(String service,String name,String source,String updatedAt,boolean editable){}
-    public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,String writeStatus,List<Entry> entries){}
+    public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,String writeStatus,List<Entry> entries,boolean localAllowanceWritesEnabled){}
     public record Change(String name,String value,String expectedUpdatedAt,boolean confirmed){
         @Override public String toString(){return "ConfigurationChange[redacted]";}
     }
@@ -87,6 +109,17 @@ public class StarClosetConfigurationController {
             """,Boolean.class))?"READY":"WRITE_PERMISSIONS_INSUFFICIENT";}catch(Exception e){return ConfigurationDatabase.failureCode(e);}
     }
     private boolean canWrite(){return "READY".equals(writeStatus());}
+    static boolean localAllowanceKey(String name){
+        return name!=null&&name.matches("AI_(BRAVE|GEMINI|GROQ|OPENROUTER|CLOUDFLARE)_LOCAL_(DAILY|MONTHLY)_LIMIT");
+    }
+    // Readiness hint only; the view's actual CHECK OPTION enforces its write boundary.
+    private boolean allowanceViewReady(){
+        try{
+            String definition=jdbc.queryForObject("SELECT pg_get_viewdef('ruyibang_config.ottplatform_environment_write'::regclass,true)",String.class);
+            return definition!=null&&WRITABLE.stream().filter(StarClosetConfigurationController::localAllowanceKey)
+                .allMatch(name->definition.contains("'"+name+"'"));
+        }catch(Exception ex){return false;}
+    }
     @GetMapping
     public ResponseEntity<Status> status(){
         boolean enabled=flag("RUYIBANG_CONFIG_ENABLED");String writeStatus=writeStatus();boolean writable="READY".equals(writeStatus);
@@ -109,15 +142,17 @@ public class StarClosetConfigurationController {
                     rs.getObject(3,OffsetDateTime.class).toString(),false));
             if(stored.size()>768)throw new IllegalStateException("Too many entries");
             for(Entry row:stored)entries.put(row.service()+"/"+row.name(),row);
-        }catch(Exception e){return response(new Status("METADATA_UNAVAILABLE",enabled,false,writable?"METADATA_UNAVAILABLE":writeStatus,List.copyOf(entries.values())));}
-        if(writable)entries.replaceAll((k,v)->new Entry(v.service(),v.name(),v.source(),v.updatedAt(),SCOPE.equals(v.service())&&WRITABLE.contains(v.name())));
-        return response(new Status("AVAILABLE",enabled,writable,writeStatus,List.copyOf(entries.values())));
+        }catch(Exception e){return response(new Status("METADATA_UNAVAILABLE",enabled,false,writable?"METADATA_UNAVAILABLE":writeStatus,List.copyOf(entries.values()),false));}
+        boolean allowanceReady=writable&&allowanceViewReady();
+        if(writable)entries.replaceAll((k,v)->new Entry(v.service(),v.name(),v.source(),v.updatedAt(),SCOPE.equals(v.service())&&WRITABLE.contains(v.name())&&(!localAllowanceKey(v.name())||allowanceReady)));
+        return response(new Status("AVAILABLE",enabled,writable,writeStatus,List.copyOf(entries.values()),allowanceReady));
     }
     @PutMapping
     public ResponseEntity<Result> save(@RequestBody Change change){
         if(!canWrite())return result(409,"WRITES_LOCKED");
         if(change==null||change.name()==null||!WRITABLE.contains(change.name())||!change.confirmed()||change.value()==null)
             return result(400,"INVALID_CHANGE");
+        if(localAllowanceKey(change.name())&&!allowanceViewReady())return result(409,"ALLOWANCE_VIEW_NOT_READY");
         byte[] clear=change.value().getBytes(StandardCharsets.UTF_8),key=null;
         try{
             if(clear.length<1||clear.length>16384||change.value().isBlank()||change.value().indexOf(0)>=0)
@@ -143,6 +178,7 @@ public class StarClosetConfigurationController {
     }
     static boolean validValue(String name,String value){
         if(name==null||!WRITABLE.contains(name)||value==null||value.isBlank()||value.indexOf(0)>=0)return false;
+        if(localAllowanceKey(name))return value.matches("0|[1-9][0-9]{0,8}");
         try{return switch(name){
             case "CONTENT_COUNTRY" -> value.matches("[A-Z]{2}");
             case "TMDB_URL" -> "https://api.themoviedb.org/3/".equals(value);
@@ -166,6 +202,7 @@ public class StarClosetConfigurationController {
     private static ResponseEntity<Status> response(Status s){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(s);}
     private static ResponseEntity<Result> result(int http,String s){return ResponseEntity.status(http).cacheControl(CacheControl.noStore()).body(new Result(s,switch(s){
         case "WRITES_LOCKED" -> "Configuration writes are locked until the restricted database role and encryption key are verified.";
+        case "ALLOWANCE_VIEW_NOT_READY" -> "The restricted database write view must be updated before local allowance changes can be saved.";
         case "STALE_CONFIGURATION" -> "Configuration changed. Reload the inventory before replacing it.";
         case "INVALID_CHANGE" -> "Invalid or unconfirmed configuration change.";
         case "SAVED_RESTART_REQUIRED" -> "Encrypted value saved. Restart required.";
