@@ -23,11 +23,13 @@ import static RuyiBang.ottPlatform.starcloset.StarClosetManualController.*;
 public class StarClosetAiController {
     private final AiOrchestrationService orchestration;
     private final StarClosetVisionService vision;
+    private final StarClosetVisionState visionState;
     private final Semaphore visionSlots = new Semaphore(1);
 
-    public StarClosetAiController(AiOrchestrationService orchestration, StarClosetVisionService vision) {
+    public StarClosetAiController(AiOrchestrationService orchestration, StarClosetVisionService vision, StarClosetVisionState visionState) {
         this.orchestration = orchestration;
         this.vision = vision;
+        this.visionState = visionState;
     }
 
     @GetMapping("/overview")
@@ -42,14 +44,17 @@ public class StarClosetAiController {
             .flatMap(capability -> orchestration.routes(capability).stream()).toList();
     }
 
+    public record VisionResult(String status,String provider,String model,List<StarClosetVisionService.FashionHint> items,
+        StarClosetVisionState.Status tracking){}
     @PostMapping(path="/vision", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
-    public StarClosetVisionService.Analysis analyze(
+    public VisionResult analyze(
             @RequestPart("image") MultipartFile photo,
-            @RequestParam(defaultValue="false") boolean externalProcessingPermissionConfirmed) {
+            @RequestParam(defaultValue="false") boolean externalProcessingPermissionConfirmed,
+            @RequestParam(defaultValue="false") boolean retry) {
         if (!externalProcessingPermissionConfirmed)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Confirm photo rights and permission for processing by configured external AI providers, including their data-use terms.");
         if (orchestration.routes(AiOrchestrationService.Capability.VISION).isEmpty())
-            return new StarClosetVisionService.Analysis("MANUAL_REVIEW", "", "", List.of());
+            return new VisionResult("MANUAL_REVIEW", "", "", List.of(),null);
         if (!visionSlots.tryAcquire())
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Visual analysis is busy.");
         try {
@@ -61,7 +66,16 @@ public class StarClosetAiController {
                 try { jpeg = compressJpeg(source, 1200, 300*1024).bytes(); }
                 finally { source.flush(); }
             } finally { IMAGE_SLOTS.release(); }
-            return vision.analyze(jpeg);
+            String revision=StarClosetVisionState.revision(jpeg);
+            var claim=visionState.claim(revision,retry);
+            if(claim.id()==null)return new VisionResult("ALREADY_REQUESTED","","",List.of(),claim.status());
+            Integer count=null;
+            StarClosetVisionService.Analysis analysis;
+            try{
+                analysis=vision.analyze(jpeg);
+                count=analysis.items().size();
+            }finally{visionState.finish(revision,claim.id(),count);}
+            return new VisionResult(analysis.status(),analysis.provider(),analysis.model(),analysis.items(),visionState.status(revision));
         } finally { visionSlots.release(); }
     }
 }
