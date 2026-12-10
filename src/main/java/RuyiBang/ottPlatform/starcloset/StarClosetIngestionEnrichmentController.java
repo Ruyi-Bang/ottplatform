@@ -30,22 +30,28 @@ public class StarClosetIngestionEnrichmentController {
     public ResponseEntity<Enrichment> enrich(@PathVariable String key){
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(load(key));
     }
+    public record ResearchStatus(boolean available,boolean providerEligible,String revision,String state,int attempts,
+        boolean canStart,boolean canRetry,java.time.OffsetDateTime nextAllowedAt,java.time.OffsetDateTime finishedAt,Integer suggestionCount,
+        boolean freeProviderEligible,boolean paidTestEligible){}
     @GetMapping("/{key}/research-status")
-    public ResponseEntity<StarClosetEventResearchState.Status> researchStatus(@PathVariable String key){
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(researchState.status(load(key),research.hasEligibleRoutes()));
+    public ResponseEntity<ResearchStatus> researchStatus(@PathVariable String key){
+        boolean free=research.hasEligibleRoutes(),paid=research.paidTestEligible();
+        var state=researchState.status(load(key),free||paid);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new ResearchStatus(state.available(),state.providerEligible(),
+            state.revision(),state.state(),state.attempts(),state.canStart(),state.canRetry(),state.nextAllowedAt(),state.finishedAt(),state.suggestionCount(),free,paid));
     }
-    public record ResearchRequest(boolean externalProcessingPermissionConfirmed,String sourceRevision,boolean retry) {}
+    public record ResearchRequest(boolean externalProcessingPermissionConfirmed,String sourceRevision,boolean retry,boolean paidTextTestConfirmed) {}
     @PostMapping("/{key}/research")
     public ResponseEntity<StarClosetEventResearchService.Research> research(@PathVariable String key,@RequestBody ResearchRequest request){
         if(!request.externalProcessingPermissionConfirmed())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to send source metadata to configured research providers.");
         Enrichment original=load(key);
         if(!researchSlots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Event research is busy.");
         try{
-            if(!research.hasEligibleRoutes())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"No verified free research provider is enabled. Continue with source metadata.");
+            if(request.paidTextTestConfirmed()?!research.paidTestEligible():!research.hasEligibleRoutes())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"The selected research mode is unavailable. Refresh readiness or continue with source metadata.");
             UUID attempt=researchState.claim(original,request.sourceRevision(),request.retry());
             Integer suggestionCount=null;
             try{
-                var result=research.research(original);
+                var result=research.research(original,request.paidTextTestConfirmed());
                 suggestionCount=result.suggestions().size();
                 return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
             }finally{researchState.finish(original,attempt,suggestionCount);}
