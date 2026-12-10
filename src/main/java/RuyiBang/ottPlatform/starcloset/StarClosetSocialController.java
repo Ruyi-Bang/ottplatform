@@ -45,7 +45,7 @@ public class StarClosetSocialController {
         var first=items.getFirst();
         String code=first.code();
         String url=code!=null&&code.matches("[a-f0-9]{6}")?"https://starcloset.online/l/"+code:
-            "https://starcloset.online/catalog?celebrity="+encode(first.celebrity())+"&eventId="+eventId+"&event="+encode(first.event());
+            "https://starcloset.online/l/"+eventId.toString().replace("-","");
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(buildSuggestions(eventId,url,items));
     }
 
