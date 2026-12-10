@@ -28,7 +28,7 @@ public class StarClosetSearchPerformanceController {
     private static final URI INSPECT=URI.create("https://searchconsole.googleapis.com/v1/urlInspection/index:inspect");
     private static final String PUBLIC_ORIGIN="https://starcloset.online";
     private static final java.util.regex.Pattern PUBLIC_PATH=java.util.regex.Pattern.compile(
-        "/(?:catalog|about|contact|privacy|terms|affiliate-disclosure|celebrity/[a-z0-9-]+(?:/event/[a-z0-9-]+(?:/brand/[a-z0-9-]+)?(?:/item/[a-z0-9-]+)?)?)");
+        "/(?:catalog|brands|brand/[a-z0-9-]+|about|contact|privacy|terms|affiliate-disclosure|celebrity/[a-z0-9-]+(?:/event/[a-z0-9-]+(?:/brand/[a-z0-9-]+)?(?:/item/[a-z0-9-]+)?)?)");
     private final ReentrantLock inspectionLock=new ReentrantLock();
     private final LinkedHashMap<String,Inspection> inspectionCache=new LinkedHashMap<>();
     private Instant nextInspection=Instant.EPOCH;
