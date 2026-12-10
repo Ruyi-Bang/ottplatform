@@ -135,7 +135,10 @@ public class AiOrchestrationService {
         return cappedAllowance(TEST_BUDGET_MAX_CENTS,env.getProperty("AI_LOCAL_TEST_BUDGET_CENTS"));
     }
     private int testRequestCeiling(){
-        return cappedAllowance(TEST_BUDGET_MAX_CENTS,env.getProperty("AI_OPENAI_TEST_MAX_REQUEST_CENTS","0"));
+        String raw=env.getProperty("AI_OPENAI_TEST_MAX_REQUEST_CENTS","0");
+        if(!raw.matches("[1-9][0-9]{0,2}"))return 0;
+        int cents=Integer.parseInt(raw);
+        return cents<=TEST_BUDGET_MAX_CENTS?cents:0;
     }
     private Optional<Route> configuredPaidTextTest(){
         // Protected operator settings are separate from editable caps. No implicit fallback.
@@ -158,8 +161,8 @@ public class AiOrchestrationService {
             used=jdbc.queryForObject("SELECT coalesce(max(reserved_cents),0) FROM starcloset_ai_test_budget WHERE month_start=?",Integer.class,LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1));
         }catch(DataAccessException ex){return new TestingBudget(cap,null,null,false,"LEDGER_UNAVAILABLE",ceiling>0?ceiling:null);}
         int remaining=Math.max(0,cap-used);
-        boolean ready=configuredPaidTextTest().isPresent()&&remaining>=ceiling;
-        String status=!Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"))?"DISABLED":configuredPaidTextTest().isEmpty()?"NOT_VERIFIED":ready?"READY":"BUDGET_EXHAUSTED";
+        boolean ready=configuredPaidTextTest().isPresent()&&remaining>=ceiling&&metricsTableAvailable();
+        String status=!Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"))?"DISABLED":configuredPaidTextTest().isEmpty()?"NOT_VERIFIED":remaining<ceiling?"BUDGET_EXHAUSTED":ready?"READY":"LEDGER_UNAVAILABLE";
         return new TestingBudget(cap,used,remaining,ready,status,ceiling>0?ceiling:null);
     }
     public Optional<Route> paidTextTestRoute(){
