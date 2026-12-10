@@ -117,6 +117,64 @@ public class StarClosetSearchPerformanceController {
         if(access.isBlank()||access.length()>8192||(!scope.isBlank()&&!scope.equals(SCOPE)))throw new IllegalStateException("Read-only authorization unavailable");
         return access;
     }
+    private static final int BREAKDOWN_LIMIT=25;
+    private final ReentrantLock breakdownLock=new ReentrantLock();
+    private final Map<String,Breakdown> breakdownCache=new HashMap<>();
+    private final Map<String,Instant> breakdownNext=new HashMap<>();
+    public record BreakdownRow(String key,long clicks,long impressions,Double ctr,Double position){}
+    public record Breakdown(String status,String property,String dimension,String startDate,String endDate,String checkedAt,List<BreakdownRow> rows){}
+    @GetMapping("/breakdown")
+    public ResponseEntity<Breakdown> breakdown(@RequestParam String dimension){
+        LocalDate end=LocalDate.now(PACIFIC).minusDays(3),start=end.minusDays(27);
+        if(!validDimension(dimension))return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(emptyBreakdown("INVALID_DIMENSION",null,start,end,Instant.now()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(loadBreakdown(dimension,start,end));
+    }
+    static boolean validDimension(String dimension){return "page".equals(dimension)||"query".equals(dimension);}
+    private Breakdown loadBreakdown(String dimension,LocalDate start,LocalDate end){
+        if(!enabled||clientId.isBlank()||clientSecret.isBlank()||refreshToken.isBlank())return emptyBreakdown("NOT_CONFIGURED",dimension,start,end,Instant.now());
+        if(!breakdownLock.tryLock())return emptyBreakdown("BUSY",dimension,start,end,Instant.now());
+        try{
+            Instant now=Instant.now();
+            Breakdown current=breakdownCache.get(dimension);
+            if(now.isBefore(breakdownNext.getOrDefault(dimension,Instant.EPOCH))){
+                if(current!=null&&current.startDate().equals(start.toString())&&current.endDate().equals(end.toString()))return current;
+                return emptyBreakdown("COOLDOWN",dimension,start,end,now);
+            }
+            breakdownNext.put(dimension,now.plusSeconds(900));
+            String access=readOnlyAccessToken();
+            String body=json.writeValueAsString(Map.of("startDate",start.toString(),"endDate",end.toString(),
+                "dimensions",List.of(dimension),"type","web","aggregationType","page".equals(dimension)?"auto":"byProperty","dataState","final","rowLimit",BREAKDOWN_LIMIT));
+            Breakdown result=parseBreakdown(post(QUERY,"application/json",body,access),dimension,start,end,Instant.now());
+            breakdownCache.put(dimension,result);
+            return result;
+        }catch(Exception ex){
+            Breakdown result=emptyBreakdown("UNAVAILABLE",dimension,start,end,Instant.now());
+            breakdownCache.put(dimension,result);
+            return result;
+        }finally{breakdownLock.unlock();}
+    }
+    static Breakdown parseBreakdown(JsonNode response,String dimension,LocalDate start,LocalDate end,Instant checked){
+        if(!validDimension(dimension)||!response.isObject())throw new IllegalArgumentException("Invalid breakdown");
+        JsonNode rows=response.path("rows");
+        if(rows.isMissingNode()||rows.isArray()&&rows.isEmpty())return emptyBreakdown("NO_DATA",dimension,start,end,checked);
+        if(!rows.isArray()||rows.size()>BREAKDOWN_LIMIT)throw new IllegalArgumentException("Invalid breakdown rows");
+        List<BreakdownRow> parsed=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        for(JsonNode row:rows){
+            JsonNode keys=row.path("keys");
+            if(!keys.isArray()||keys.size()!=1||!keys.get(0).isTextual())throw new IllegalArgumentException("Invalid row key");
+            String key=keys.get(0).textValue();
+            if(key.isBlank()||key.length()>4096||!seen.add(key))throw new IllegalArgumentException("Invalid or duplicate row key");
+            long c=count(row,"clicks"),i=count(row,"impressions");
+            double pos=row.path("position").asDouble(Double.NaN);
+            if(c>i||(i>0&&(!Double.isFinite(pos)||pos<1)))throw new IllegalArgumentException("Invalid row metrics");
+            parsed.add(new BreakdownRow(key,c,i,i==0?null:(double)c/i,i==0?null:pos));
+        }
+        return new Breakdown("AVAILABLE",PROPERTY,dimension,start.toString(),end.toString(),checked.toString(),List.copyOf(parsed));
+    }
+    private static Breakdown emptyBreakdown(String status,String dimension,LocalDate start,LocalDate end,Instant checked){
+        return new Breakdown(status,PROPERTY,dimension,start.toString(),end.toString(),checked.toString(),List.of());
+    }
     private Report load(){
         LocalDate end=LocalDate.now(PACIFIC).minusDays(3),start=end.minusDays(27);
         if(!enabled||clientId.isBlank()||clientSecret.isBlank()||refreshToken.isBlank())return empty("NOT_CONFIGURED",start,end);
