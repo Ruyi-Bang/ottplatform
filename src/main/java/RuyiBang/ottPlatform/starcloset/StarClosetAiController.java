@@ -33,6 +33,9 @@ public class StarClosetAiController {
     @GetMapping("/overview")
     public AiOrchestrationService.Overview overview() { return orchestration.overview(); }
 
+    @GetMapping("/metrics")
+    public AiOrchestrationService.UsageMetrics metrics(){return orchestration.metrics();}
+
     @GetMapping("/routes")
     public List<AiOrchestrationService.Route> routes() {
         return java.util.Arrays.stream(AiOrchestrationService.Capability.values())
