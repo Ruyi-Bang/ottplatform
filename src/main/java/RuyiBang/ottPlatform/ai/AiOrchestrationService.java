@@ -53,7 +53,7 @@ public class AiOrchestrationService {
     }
     /** Editable local caps can only reduce a separately verified operator ceiling. */
     public static boolean editableAllowance(Provider provider){
-        return provider==Provider.BRAVE||provider==Provider.GEMINI||provider==Provider.GROQ||provider==Provider.OPENROUTER||provider==Provider.CLOUDFLARE;
+        return provider!=null;
     }
     public static int cappedAllowance(int ceiling,String local){
         if(ceiling<=0)return 0;
@@ -126,8 +126,48 @@ public class AiOrchestrationService {
     public record ProviderStatus(Provider provider, boolean credentialConfigured, boolean enabled,
         String verificationUntil, int dailyLimit, int monthlyLimit, Integer dailyAttempts,
         Integer monthlyAttempts, List<Route> routes, String status,int verifiedDailyLimit,int verifiedMonthlyLimit,boolean localAllowanceEditable) {}
+    public static final int TEST_BUDGET_MAX_CENTS=500;
+    public record TestingBudget(int limitCents,Integer reservedCents,Integer remainingCents,boolean paidTextReady,String status,Integer perRequestCeilingCents){}
     public record Overview(boolean serviceEnabled, boolean freeTierOnly, int monthlyBudgetUsd,
-        boolean ledgerAvailable, List<ProviderStatus> providers) {}
+        boolean ledgerAvailable, List<ProviderStatus> providers,TestingBudget testingBudget) {}
+
+    private int testingBudgetLimit(){
+        return cappedAllowance(TEST_BUDGET_MAX_CENTS,env.getProperty("AI_LOCAL_TEST_BUDGET_CENTS"));
+    }
+    private int testRequestCeiling(){
+        String raw=env.getProperty("AI_OPENAI_TEST_MAX_REQUEST_CENTS","0");
+        if(!raw.matches("[1-9][0-9]{0,2}"))return 0;
+        int cents=Integer.parseInt(raw);
+        return cents<=TEST_BUDGET_MAX_CENTS?cents:0;
+    }
+    private Optional<Route> configuredPaidTextTest(){
+        // Protected operator settings are separate from editable caps. No implicit fallback.
+        String model=setting(Provider.OPENAI,"TEXT_MODEL");
+        try{
+            if(!enabled()||!Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"))||
+                !Boolean.parseBoolean(setting(Provider.OPENAI,"ENABLED"))||
+                !Boolean.parseBoolean(setting(Provider.OPENAI,"TEST_COST_VERIFIED"))||
+                LocalDate.parse(setting(Provider.OPENAI,"VERIFIED_UNTIL")).isBefore(LocalDate.now(ZoneOffset.UTC))||
+                credential(Provider.OPENAI).isBlank()||!model.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")||
+                limit(Provider.OPENAI,"DAILY_LIMIT")<=0||limit(Provider.OPENAI,"MONTHLY_LIMIT")<=0||
+                testRequestCeiling()<=0||testRequestCeiling()>testingBudgetLimit())return Optional.empty();
+            return Optional.of(new Route(Provider.OPENAI,model,Capability.TEXT));
+        }catch(DateTimeException ex){return Optional.empty();}
+    }
+    public TestingBudget testingBudget(){
+        int cap=testingBudgetLimit(),ceiling=testRequestCeiling();
+        Integer used;
+        try{
+            used=jdbc.queryForObject("SELECT coalesce(max(reserved_cents),0) FROM starcloset_ai_test_budget WHERE month_start=?",Integer.class,LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1));
+        }catch(DataAccessException ex){return new TestingBudget(cap,null,null,false,"LEDGER_UNAVAILABLE",ceiling>0?ceiling:null);}
+        int remaining=Math.max(0,cap-used);
+        boolean ready=configuredPaidTextTest().isPresent()&&remaining>=ceiling&&metricsTableAvailable();
+        String status=!Boolean.parseBoolean(env.getProperty("AI_PAID_TEST_ENABLED","false"))?"DISABLED":configuredPaidTextTest().isEmpty()?"NOT_VERIFIED":remaining<ceiling?"BUDGET_EXHAUSTED":ready?"READY":"LEDGER_UNAVAILABLE";
+        return new TestingBudget(cap,used,remaining,ready,status,ceiling>0?ceiling:null);
+    }
+    public Optional<Route> paidTextTestRoute(){
+        return testingBudget().paidTextReady()?configuredPaidTextTest():Optional.empty();
+    }
 
     /** Read-only; no external calls, credentials, or raw payloads. */
     public Overview overview() {
@@ -153,7 +193,7 @@ public class AiOrchestrationService {
                 available?counts.getOrDefault(provider.name()+":DAY",0):null,
                 available?counts.getOrDefault(provider.name()+":MONTH",0):null,active,status,verifiedLimit(provider,"DAILY_LIMIT"),verifiedLimit(provider,"MONTHLY_LIMIT"),editableAllowance(provider)));
         }
-        return new Overview(enabled(),true,0,available,List.copyOf(providers));
+        return new Overview(enabled(),true,0,available,List.copyOf(providers),testingBudget());
     }
 
     private boolean metricsTableAvailable(){
@@ -162,16 +202,22 @@ public class AiOrchestrationService {
     }
 
     /** Counts attempts, not successful responses. No refund on timeout or failure. */
-    public boolean reserve(Route route) { return reserve(route,null); }
+    public boolean reserve(Route route) { return reserve(route,null,false); }
 
     /** Reserve quota and a durable attempt together; missing metrics schema fails closed. */
     public Optional<UUID> reserveTracked(Route route){
         UUID id=UUID.randomUUID();
-        return reserve(route,id)?Optional.of(id):Optional.empty();
+        return reserve(route,id,false)?Optional.of(id):Optional.empty();
     }
 
-    private boolean reserve(Route route,UUID attemptId) {
-        if (!routes(route.capability()).contains(route)) return false;
+    public Optional<UUID> reservePaidTextTest(Route route){
+        UUID id=UUID.randomUUID();
+        return reserve(route,id,true)?Optional.of(id):Optional.empty();
+    }
+    private boolean reserve(Route route,UUID attemptId,boolean paidTest) {
+        if(paidTest){
+            if(attemptId==null||!configuredPaidTextTest().filter(route::equals).isPresent())return false;
+        }else if (!routes(route.capability()).contains(route)) return false;
         Provider provider = route.provider();
         int daily = limit(provider, "DAILY_LIMIT"), monthly = limit(provider, "MONTHLY_LIMIT");
         if (daily <= 0 || monthly <= 0) return false;
@@ -182,6 +228,9 @@ public class AiOrchestrationService {
                     || !increment(provider, "DAY", today, daily)) {
                     status.setRollbackOnly();
                     return false;
+                }
+                if(paidTest&&!reserveTestCents(today.withDayOfMonth(1),testRequestCeiling(),testingBudgetLimit())){
+                    status.setRollbackOnly();return false;
                 }
                 if(attemptId!=null){
                     jdbc.update("""
@@ -237,6 +286,14 @@ public class AiOrchestrationService {
         }catch(DataAccessException ex){return new UsageMetrics(false,since.toString(),now.toString(),List.of());}
     }
 
+    private boolean reserveTestCents(LocalDate month,int cents,int cap){
+        if(cents<=0||cap>TEST_BUDGET_MAX_CENTS||cents>cap)return false;
+        return jdbc.update("""
+            INSERT INTO starcloset_ai_test_budget(month_start,reserved_cents) VALUES (?,?)
+            ON CONFLICT(month_start) DO UPDATE SET reserved_cents=starcloset_ai_test_budget.reserved_cents+excluded.reserved_cents
+            WHERE starcloset_ai_test_budget.reserved_cents<=?
+            """,month,cents,cap-cents)==1;
+    }
     private boolean increment(Provider provider, String period, LocalDate start, int cap) {
         return jdbc.update("""
             INSERT INTO starcloset_ai_usage(provider, period, period_start, attempts)

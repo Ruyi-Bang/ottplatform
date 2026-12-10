@@ -40,7 +40,10 @@ public class AiProviderClient {
         }
     }
     private <T> Optional<T> tracked(Route route,java.util.function.Function<Observation,Optional<T>> request){
-        var reservation=orchestration.reserveTracked(route);
+        return tracked(route,false,request);
+    }
+    private <T> Optional<T> tracked(Route route,boolean paidTest,java.util.function.Function<Observation,Optional<T>> request){
+        var reservation=paidTest?orchestration.reservePaidTextTest(route):orchestration.reserveTracked(route);
         if(reservation.isEmpty())return Optional.empty();
         long start=System.nanoTime();Observation observation=new Observation();
         String outcome="INVALID_RESPONSE";Integer status=null;
@@ -93,6 +96,13 @@ public class AiProviderClient {
 
     /** One bounded text inference, without provider tools or automatic retries. */
     public Optional<String> text(Route route,String instruction,String data){
+        return text(route,instruction,data,false);
+    }
+    public Optional<String> textTest(Route route,String instruction,String data){
+        if(route.provider()!=Provider.OPENAI)return Optional.empty();
+        return text(route,instruction,data,true);
+    }
+    private Optional<String> text(Route route,String instruction,String data,boolean paidTest){
         if(route.capability()!=Capability.TEXT||instruction==null||instruction.isBlank()||
             instruction.length()>4000||data==null||data.length()>12000)return Optional.empty();
         String endpoint=switch(route.provider()){
@@ -103,7 +113,7 @@ public class AiProviderClient {
             default -> null;
         };
         if(endpoint==null)return Optional.empty();
-        return tracked(route,observation->{
+        return tracked(route,paidTest,observation->{
         HttpHeaders headers=new HttpHeaders();
         headers.setBearerAuth(orchestration.credential(route.provider()));
         headers.setContentType(MediaType.APPLICATION_JSON);

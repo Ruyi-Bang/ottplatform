@@ -46,14 +46,16 @@ public class StarClosetEventResearchService {
         return !orchestration.routes(Capability.SEARCH).isEmpty()||!orchestration.routes(Capability.TEXT).isEmpty();
     }
 
-    public Research research(Enrichment original){
+    public boolean paidTestEligible(){return orchestration.paidTextTestRoute().isPresent();}
+    public Research research(Enrichment original){return research(original,false);}
+    public Research research(Enrichment original,boolean paidTest){
         List<Evidence> sources=new ArrayList<>();
         String own=String.join(" · ",List.of(original.sourceTitle(),original.celebrityName(),original.eventName(),
             original.eventDate()==null?"":("Recorded event date: "+original.eventDate()),original.eventType()));
         String url=safeUrl(original.sourceUrl());
         if(url!=null)sources.add(new Evidence(1,original.sourceTitle(),url,clean(own,1400)));
-        String searchStatus="NO_ELIGIBLE_PROVIDER",textStatus="NO_ELIGIBLE_PROVIDER",textProvider="",textModel="";
-        var searchRoutes=orchestration.routes(Capability.SEARCH);
+        String searchStatus=paidTest?"NOT_REQUESTED":"NO_ELIGIBLE_PROVIDER",textStatus="NO_ELIGIBLE_PROVIDER",textProvider="",textModel="";
+        var searchRoutes=paidTest?List.<AiOrchestrationService.Route>of():orchestration.routes(Capability.SEARCH);
         if(!searchRoutes.isEmpty()){
             String query=clean(original.celebrityName()+" "+(original.eventName().isBlank()?original.sourceTitle():original.eventName())+
                 (original.eventDate()==null?"":" "+original.eventDate().getYear())+" event appearance date location",350);
@@ -66,7 +68,7 @@ public class StarClosetEventResearchService {
             }catch(RestClientException ex){searchStatus="PROVIDER_UNAVAILABLE";}
         }
         List<Suggestion> suggestions=List.of();
-        var textRoutes=orchestration.routes(Capability.TEXT);
+        var textRoutes=paidTest?orchestration.paidTextTestRoute().stream().toList():orchestration.routes(Capability.TEXT);
         if(!textRoutes.isEmpty()){
             // Do not forward Brave data to a third party unless verified terms permit this.
             List<Evidence> input=orchestration.searchResultTransferAllowed()?List.copyOf(sources):
@@ -76,7 +78,7 @@ public class StarClosetEventResearchService {
                 var route=textRoutes.getFirst();
                 try{
                     var payload=mapper.writeValueAsString(Map.of("subject",original.celebrityName(),"sources",input));
-                    var answer=provider.text(route,INSTRUCTION,payload);
+                    var answer=paidTest?provider.textTest(route,INSTRUCTION,payload):provider.text(route,INSTRUCTION,payload);
                     if(answer.isPresent()){
                         suggestions=parseSuggestions(mapper,answer.get(),input,original);
                         textProvider=route.provider().name();textModel=route.model();

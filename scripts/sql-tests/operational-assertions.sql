@@ -16,14 +16,14 @@ BEGIN
     IF (SELECT count(variable_name) FROM ruyibang_config.ottplatform_environment_write)<>1 THEN
         RAISE EXCEPTION 'Unexpected visible configuration';
     END IF;
-    FOREACH k IN ARRAY ARRAY['AI_BRAVE_LOCAL_DAILY_LIMIT','AI_BRAVE_LOCAL_MONTHLY_LIMIT','AI_GEMINI_LOCAL_DAILY_LIMIT','AI_GEMINI_LOCAL_MONTHLY_LIMIT','AI_GROQ_LOCAL_DAILY_LIMIT','AI_GROQ_LOCAL_MONTHLY_LIMIT','AI_OPENROUTER_LOCAL_DAILY_LIMIT','AI_OPENROUTER_LOCAL_MONTHLY_LIMIT','AI_CLOUDFLARE_LOCAL_DAILY_LIMIT','AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT']
+    FOREACH k IN ARRAY ARRAY['AI_BRAVE_LOCAL_DAILY_LIMIT','AI_BRAVE_LOCAL_MONTHLY_LIMIT','AI_GEMINI_LOCAL_DAILY_LIMIT','AI_GEMINI_LOCAL_MONTHLY_LIMIT','AI_GROQ_LOCAL_DAILY_LIMIT','AI_GROQ_LOCAL_MONTHLY_LIMIT','AI_OPENROUTER_LOCAL_DAILY_LIMIT','AI_OPENROUTER_LOCAL_MONTHLY_LIMIT','AI_CLOUDFLARE_LOCAL_DAILY_LIMIT','AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT','AI_OPENAI_LOCAL_DAILY_LIMIT','AI_OPENAI_LOCAL_MONTHLY_LIMIT','AI_ANTHROPIC_LOCAL_DAILY_LIMIT','AI_ANTHROPIC_LOCAL_MONTHLY_LIMIT','AI_LOCAL_TEST_BUDGET_CENTS']
     LOOP
         INSERT INTO ruyibang_config.ottplatform_environment_write(service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at)
         VALUES ('OTTPLATFORM',k,1,decode('00','hex'),decode('00','hex'),now());
     END LOOP;
     UPDATE ruyibang_config.ottplatform_environment_write SET encrypted_value=decode('03','hex'),updated_at=now()
         WHERE service_name='OTTPLATFORM' AND variable_name='AI_BRAVE_LOCAL_DAILY_LIMIT';
-    FOREACH k IN ARRAY ARRAY['AI_SERVICE_ENABLED','AI_BRAVE_DAILY_LIMIT','AI_BRAVE_NO_OVERAGE_VERIFIED','AI_OPENAI_LOCAL_DAILY_LIMIT']
+    FOREACH k IN ARRAY ARRAY['AI_SERVICE_ENABLED','AI_BRAVE_DAILY_LIMIT','AI_BRAVE_NO_OVERAGE_VERIFIED','AI_PAID_TEST_ENABLED','AI_OPENAI_TEST_COST_VERIFIED','AI_OPENAI_TEST_MAX_REQUEST_CENTS']
     LOOP
         BEGIN
             INSERT INTO ruyibang_config.ottplatform_environment_write(service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at)
@@ -87,4 +87,21 @@ DO $$ BEGIN
       OR NOT EXISTS(SELECT 1 FROM starcloset_retailer_click_daily WHERE brand='retained') THEN
         RAISE EXCEPTION 'Retention boundary incorrect';
     END IF;
+END $$;
+
+-- Check the monthly testing reservation upsert and hard $5 ceiling on synthetic rows.
+INSERT INTO starcloset_ai_test_budget VALUES ('2026-01-01',490);
+INSERT INTO starcloset_ai_test_budget VALUES ('2026-01-01',10)
+ON CONFLICT(month_start) DO UPDATE SET reserved_cents=starcloset_ai_test_budget.reserved_cents+excluded.reserved_cents
+WHERE starcloset_ai_test_budget.reserved_cents<=490;
+INSERT INTO starcloset_ai_test_budget VALUES ('2026-01-01',1)
+ON CONFLICT(month_start) DO UPDATE SET reserved_cents=starcloset_ai_test_budget.reserved_cents+excluded.reserved_cents
+WHERE starcloset_ai_test_budget.reserved_cents<=499;
+DO $$ BEGIN
+    IF (SELECT reserved_cents FROM starcloset_ai_test_budget WHERE month_start='2026-01-01')<>500 THEN RAISE EXCEPTION 'Budget ceiling incorrect'; END IF;
+    BEGIN
+        INSERT INTO starcloset_ai_test_budget VALUES ('2026-02-01',501);
+        RAISE EXCEPTION 'Excess budget accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
 END $$;
