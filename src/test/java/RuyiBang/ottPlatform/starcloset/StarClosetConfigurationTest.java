@@ -50,17 +50,23 @@ class StarClosetConfigurationTest {
         assertEquals(0,RuyiBang.ottPlatform.ai.AiOrchestrationService.cappedAllowance(0,"100"));
         assertEquals(0,RuyiBang.ottPlatform.ai.AiOrchestrationService.cappedAllowance(100,"0"));
         assertEquals(0,RuyiBang.ottPlatform.ai.AiOrchestrationService.cappedAllowance(100,"invalid"));
-        assertFalse(RuyiBang.ottPlatform.ai.AiOrchestrationService.editableAllowance(RuyiBang.ottPlatform.ai.AiOrchestrationService.Provider.OPENAI));
+        assertTrue(RuyiBang.ottPlatform.ai.AiOrchestrationService.editableAllowance(RuyiBang.ottPlatform.ai.AiOrchestrationService.Provider.OPENAI));
+    }
+    @Test void testingBudgetCannotExceedFiveDollars(){
+        assertTrue(StarClosetConfigurationController.validValue("AI_LOCAL_TEST_BUDGET_CENTS","500"));
+        assertTrue(StarClosetConfigurationController.validValue("AI_LOCAL_TEST_BUDGET_CENTS","0"));
+        assertFalse(StarClosetConfigurationController.validValue("AI_LOCAL_TEST_BUDGET_CENTS","501"));
+        assertFalse(StarClosetConfigurationController.validValue("AI_LOCAL_TEST_BUDGET_CENTS","5.00"));
     }
     @Test void allowanceWritesAreLimitedToLocalNumericCaps(){
-        for(String provider:new String[]{"BRAVE","GEMINI","GROQ","OPENROUTER","CLOUDFLARE"}){
+        for(String provider:new String[]{"BRAVE","GEMINI","GROQ","OPENROUTER","CLOUDFLARE","OPENAI","ANTHROPIC"}){
             String name="AI_"+provider+"_LOCAL_DAILY_LIMIT";
             assertTrue(StarClosetConfigurationController.validValue(name,"0"));
             assertTrue(StarClosetConfigurationController.validValue(name,"100"));
             for(String invalid:new String[]{"-1","1.5","01","1e4","9999999999","abc"})
                 assertFalse(StarClosetConfigurationController.validValue(name,invalid));
         }
-        for(String protectedName:new String[]{"AI_BRAVE_DAILY_LIMIT","AI_BRAVE_NO_OVERAGE_VERIFIED","AI_BRAVE_ENABLED","AI_BRAVE_VERIFIED_UNTIL","AI_OPENAI_LOCAL_DAILY_LIMIT","AI_SERVICE_ENABLED"})
+        for(String protectedName:new String[]{"AI_BRAVE_DAILY_LIMIT","AI_BRAVE_NO_OVERAGE_VERIFIED","AI_BRAVE_ENABLED","AI_BRAVE_VERIFIED_UNTIL","AI_PAID_TEST_ENABLED","AI_OPENAI_TEST_COST_VERIFIED","AI_OPENAI_TEST_MAX_REQUEST_CENTS","AI_SERVICE_ENABLED"})
             assertFalse(StarClosetConfigurationController.validValue(protectedName,"100"));
     }
 }
