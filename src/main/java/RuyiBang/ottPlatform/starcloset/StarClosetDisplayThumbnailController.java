@@ -72,7 +72,8 @@ public class StarClosetDisplayThumbnailController {
     public ResponseEntity<Status> approve(@PathVariable UUID id,@RequestPart("image") MultipartFile image,
             @RequestParam Kind kind,@RequestParam String provenance,
             @RequestParam(defaultValue="false") boolean rightsConfirmed,
-            @RequestParam(defaultValue="false") boolean editorialReviewConfirmed){
+            @RequestParam(defaultValue="false") boolean editorialReviewConfirmed,
+            @RequestParam(required=false) String expectedSignature){
         requireStorage();
         if(!rightsConfirmed||!editorialReviewConfirmed||provenance.isBlank()||provenance.length()>1000)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm image rights, provenance and editorial review.");
@@ -86,6 +87,8 @@ public class StarClosetDisplayThumbnailController {
             var locked=jdbc.query("SELECT "+SIGNATURE+" FROM public.starcloset_item_draft i WHERE i.id=? FOR UPDATE",
                 (rs,n)->rs.getString(1),id);
             if(locked.isEmpty())throw missing();
+            if(expectedSignature!=null&&!locked.getFirst().equals(expectedSignature))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Item details changed since artwork review. Regenerate or reselect artwork.");
             Boolean published=jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM public.starcloset_published_item WHERE id=?)",Boolean.class,id);
             if(Boolean.TRUE.equals(published))throw new ResponseStatusException(HttpStatus.CONFLICT,"Unpublish this item before changing its display artwork.");
             jdbc.update("""
