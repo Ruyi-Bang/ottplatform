@@ -15,15 +15,24 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.Delete;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Private S3-compatible image store. SQL is retained as a rollback copy during migration. */
 @Service
@@ -130,6 +139,58 @@ public class StarClosetImageStorage {
         }
         if(legacy!=null&&legacy.length>0)return legacy;
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Image is temporarily unavailable");
+    }
+
+    private static final Pattern KEY_PATTERN=Pattern.compile(
+        "^(events|items|sources)/[0-9a-fA-F-]{36}/[a-z]+-[0-9a-f]{64}\\.jpg$");
+    private static final Pattern PREFIX_PATTERN=Pattern.compile(
+        "^(events|items|sources)/[0-9a-fA-F-]{36}/$");
+
+    /** All object keys under one owner's prefix, e.g. "events/{eventId}/".
+     *  Catches replaced variants whose keys are no longer referenced in SQL. */
+    public List<String> listKeys(String prefix){
+        if(!enabled())return List.of();
+        if(prefix==null||!PREFIX_PATTERN.matcher(prefix).matches())
+            throw new IllegalArgumentException("Invalid storage prefix");
+        List<String> keys=new ArrayList<>();
+        try{
+            String token=null;
+            do{
+                var page=client.listObjectsV2(ListObjectsV2Request.builder()
+                    .bucket(bucket).prefix(prefix).continuationToken(token).build());
+                page.contents().forEach(o->keys.add(o.key()));
+                token=Boolean.TRUE.equals(page.isTruncated())?page.nextContinuationToken():null;
+            }while(token!=null);
+        }catch(RuntimeException ex){
+            log.warn("StarCloset storage list failed for prefix {}: {}",prefix,ex.getClass().getSimpleName());
+        }
+        return keys;
+    }
+
+    /** Best-effort delete of validated keys. Never throws: the SQL delete has
+     *  already committed, so failures are logged with keys for later cleanup. */
+    public void deleteAll(Collection<String> keys){
+        if(!enabled()||keys==null||keys.isEmpty())return;
+        LinkedHashSet<String> unique=new LinkedHashSet<>(keys);
+        List<String> valid=unique.stream()
+            .filter(k->k!=null&&KEY_PATTERN.matcher(k).matches()).toList();
+        if(valid.size()!=unique.size())
+            log.warn("StarCloset storage delete skipped {} malformed keys",unique.size()-valid.size());
+        for(int i=0;i<valid.size();i+=1000){
+            List<String> batch=valid.subList(i,Math.min(i+1000,valid.size()));
+            try{
+                var result=client.deleteObjects(DeleteObjectsRequest.builder().bucket(bucket)
+                    .delete(Delete.builder().objects(batch.stream()
+                        .map(k->ObjectIdentifier.builder().key(k).build()).toList()).quiet(true).build())
+                    .build());
+                result.errors().forEach(e->log.warn(
+                    "StarCloset storage delete failed: key={}, code={}",e.key(),e.code()));
+                log.info("StarCloset storage deleted {} objects",batch.size()-result.errors().size());
+            }catch(RuntimeException ex){
+                log.warn("StarCloset storage delete failed for {} keys {}: {}",
+                    batch.size(),batch,ex.getClass().getSimpleName());
+            }
+        }
     }
     @PreDestroy public void close(){if(client!=null)client.close();}
 }
