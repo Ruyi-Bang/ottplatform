@@ -140,7 +140,15 @@ public class AiOrchestrationService {
     }
 
     /** Counts attempts, not successful responses. No refund on timeout or failure. */
-    public boolean reserve(Route route) {
+    public boolean reserve(Route route) { return reserve(route,null); }
+
+    /** Reserve quota and a durable attempt together; missing metrics schema fails closed. */
+    public Optional<UUID> reserveTracked(Route route){
+        UUID id=UUID.randomUUID();
+        return reserve(route,id)?Optional.of(id):Optional.empty();
+    }
+
+    private boolean reserve(Route route,UUID attemptId) {
         if (!routes(route.capability()).contains(route)) return false;
         Provider provider = route.provider();
         int daily = limit(provider, "DAILY_LIMIT"), monthly = limit(provider, "MONTHLY_LIMIT");
@@ -153,12 +161,58 @@ public class AiOrchestrationService {
                     status.setRollbackOnly();
                     return false;
                 }
+                if(attemptId!=null){
+                    jdbc.update("""
+                        INSERT INTO starcloset_ai_attempt(id,provider,capability,model,started_at,outcome)
+                        VALUES (?,?,?,?,CURRENT_TIMESTAMP,'RESERVED')
+                        """,attemptId,route.provider().name(),route.capability().name(),route.model());
+                }
                 return true;
             }));
         } catch (DataAccessException | TransactionException ex) {
             // Missing schema, unavailable DB, or failed reservation: never call a provider.
             return false;
         }
+    }
+
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AiOrchestrationService.class);
+
+    /** Store only bounded accounting metadata. A failed write leaves a visible unresolved reservation. */
+    public void finishTracked(UUID id,String outcome,long elapsedMs,Long inputTokens,Long outputTokens,Integer returnedImages,Integer httpStatus){
+        try{
+            reservations.executeWithoutResult(status->jdbc.update("""
+                UPDATE starcloset_ai_attempt SET finished_at=CURRENT_TIMESTAMP,outcome=?,duration_ms=?,
+                    input_tokens=?,output_tokens=?,returned_images=?,http_status=?
+                WHERE id=? AND outcome='RESERVED'
+                """,outcome,Math.max(0,Math.min(elapsedMs,86400000L)),inputTokens,outputTokens,returnedImages,httpStatus,id));
+        }catch(DataAccessException|TransactionException ex){log.warn("AI attempt completion not persisted: {}",ex.getClass().getSimpleName());}
+    }
+
+    public record UsageRow(String provider,String capability,String model,long attempts,long responses,long failures,long unresolved,
+        Long inputTokens,Long outputTokens,long inputReports,long outputReports,Long returnedImages,Double averageLatencyMs) {}
+    public record UsageMetrics(boolean available,String since,String checkedAt,List<UsageRow> rows) {}
+
+    /** Rolling 30 days, bounded grouping; provider responses are not editorial acceptance or invoices. */
+    public UsageMetrics metrics(){
+        Instant now=Instant.now(),since=now.minus(Duration.ofDays(30));
+        try{
+            var rows=jdbc.query("""
+                SELECT provider,capability,model,count(*) AS attempts,
+                  count(*) FILTER(WHERE outcome='RESPONSE_RECEIVED') AS responses,
+                  count(*) FILTER(WHERE outcome NOT IN ('RESERVED','RESPONSE_RECEIVED')) AS failures,
+                  count(*) FILTER(WHERE outcome='RESERVED') AS unresolved,
+                  sum(input_tokens) AS input_tokens,sum(output_tokens) AS output_tokens,
+                  count(input_tokens) AS input_reports,count(output_tokens) AS output_reports,
+                  sum(returned_images) AS returned_images,avg(duration_ms)::double precision AS average_latency
+                FROM starcloset_ai_attempt WHERE started_at>=?
+                GROUP BY provider,capability,model ORDER BY attempts DESC,provider,capability,model
+                """,(rs,n)->new UsageRow(rs.getString("provider"),rs.getString("capability"),rs.getString("model"),
+                    rs.getLong("attempts"),rs.getLong("responses"),rs.getLong("failures"),rs.getLong("unresolved"),
+                    rs.getObject("input_tokens",Long.class),rs.getObject("output_tokens",Long.class),
+                    rs.getLong("input_reports"),rs.getLong("output_reports"),rs.getObject("returned_images",Long.class),
+                    rs.getObject("average_latency",Double.class)),java.sql.Timestamp.from(since));
+            return new UsageMetrics(true,since.toString(),now.toString(),rows);
+        }catch(DataAccessException ex){return new UsageMetrics(false,since.toString(),now.toString(),List.of());}
     }
 
     private boolean increment(Provider provider, String period, LocalDate start, int cap) {
