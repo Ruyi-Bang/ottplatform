@@ -69,11 +69,16 @@ public class StarClosetVisionService {
         JsonNode items = json.readTree(clean);
         if (items == null || !items.path("items").isArray()) return List.of();
         List<FashionHint> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         for (JsonNode item : items.path("items")) {
             String name = field(item, "itemName", 150);
-            if (name.isBlank()) continue;
-            result.add(new FashionHint(field(item, "category", 60), name, field(item, "color", 100),
-                field(item, "possibleBrand", 100), field(item, "searchQuery", 170), field(item, "material", 100),
+            String category=field(item,"category",60).toUpperCase(Locale.ROOT);
+            if (name.isBlank()||!Set.of("APPAREL","FOOTWEAR","BAGS","JEWELRY","ACCESSORIES").contains(category)) continue;
+            String color=field(item,"color",100),brand=field(item,"possibleBrand",100);
+            String key=String.join("\u001f",category,name,color,brand).toLowerCase(Locale.ROOT).replaceAll("\\s+"," ").strip();
+            if(!seen.add(key))continue;
+            result.add(new FashionHint(category, name, color,
+                brand, field(item, "searchQuery", 170), field(item, "material", 100),
                 field(item, "style", 100), field(item, "description", 400), field(item, "thumbnailPrompt", 400)));
             if (result.size() >= 8) break;
         }
