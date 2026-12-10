@@ -49,7 +49,7 @@ public class StarClosetConfigurationController {
         this.jdbc.setQueryTimeout(10);
     }
     public record Entry(String service,String name,String source,String updatedAt,boolean editable){}
-    public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,List<Entry> entries){}
+    public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,String writeStatus,List<Entry> entries){}
     public record Change(String name,String value,String expectedUpdatedAt,boolean confirmed){
         @Override public String toString(){return "ConfigurationChange[redacted]";}
     }
@@ -58,8 +58,10 @@ public class StarClosetConfigurationController {
     private static boolean keyPresent(){byte[] key=null;try{
         key=Base64.getDecoder().decode(Objects.toString(System.getenv("RUYIBANG_CONFIG_KEY"),""));return key.length==32;
     }catch(Exception e){return false;}finally{if(key!=null)Arrays.fill(key,(byte)0);}}
-    private boolean canWrite(){
-        if(!ConfigurationDatabase.configured()||!flag("RUYIBANG_CONFIG_MANAGEMENT_ENABLED")||!keyPresent())return false;
+    private String writeStatus(){
+        if(!flag("RUYIBANG_CONFIG_MANAGEMENT_ENABLED"))return "MANAGEMENT_FLAG_DISABLED";
+        if(!keyPresent())return "ENCRYPTION_KEY_INVALID";
+        String bootstrap=ConfigurationDatabase.bootstrapStatus();if(!"READY".equals(bootstrap))return bootstrap;
         try{return Boolean.TRUE.equals(jdbc.queryForObject("""
             SELECT has_schema_privilege(current_user,'ruyibang_config','USAGE')
                 AND NOT EXISTS (
@@ -76,11 +78,12 @@ public class StarClosetConfigurationController {
                 AND NOT has_any_column_privilege(current_user,'ruyibang_config.environment_variable','SELECT,INSERT,UPDATE')
                 AND NOT has_table_privilege(current_user,'ruyibang_config.environment_variable','INSERT,UPDATE,DELETE,TRUNCATE')
                 AND NOT has_any_column_privilege(current_user,'ruyibang_config.token_service_environment','SELECT')
-            """,Boolean.class));}catch(Exception e){return false;}
+            """,Boolean.class))?"READY":"WRITE_PERMISSIONS_INSUFFICIENT";}catch(Exception e){return ConfigurationDatabase.failureCode(e);}
     }
+    private boolean canWrite(){return "READY".equals(writeStatus());}
     @GetMapping
     public ResponseEntity<Status> status(){
-        boolean enabled=flag("RUYIBANG_CONFIG_ENABLED"),writable=canWrite();
+        boolean enabled=flag("RUYIBANG_CONFIG_ENABLED");String writeStatus=writeStatus();boolean writable="READY".equals(writeStatus);
         Map<String,Entry> entries=new TreeMap<>();
         for(String name:OTT_KEYS)entries.put(SCOPE+"/"+name,new Entry(SCOPE,name,
             System.getenv(name)!=null?"RENDER_ENVIRONMENT":"NOT_CONFIGURED",null,false));
@@ -100,9 +103,9 @@ public class StarClosetConfigurationController {
                     rs.getObject(3,OffsetDateTime.class).toString(),false));
             if(stored.size()>768)throw new IllegalStateException("Too many entries");
             for(Entry row:stored)entries.put(row.service()+"/"+row.name(),row);
-        }catch(Exception e){return response(new Status("METADATA_UNAVAILABLE",enabled,false,List.copyOf(entries.values())));}
+        }catch(Exception e){return response(new Status("METADATA_UNAVAILABLE",enabled,false,writable?"METADATA_UNAVAILABLE":writeStatus,List.copyOf(entries.values())));}
         if(writable)entries.replaceAll((k,v)->new Entry(v.service(),v.name(),v.source(),v.updatedAt(),SCOPE.equals(v.service())&&WRITABLE.contains(v.name())));
-        return response(new Status("AVAILABLE",enabled,writable,List.copyOf(entries.values())));
+        return response(new Status("AVAILABLE",enabled,writable,writeStatus,List.copyOf(entries.values())));
     }
     @PutMapping
     public ResponseEntity<Result> save(@RequestBody Change change){
