@@ -227,6 +227,36 @@ public class StarClosetPublishedController {
         return withDisplayThumbnails(items);
     }
 
+    public record EntitySearchHit(String type,String label,String celebrity,UUID eventId,UUID itemId) {}
+
+    @GetMapping("/public/starcloset/catalog/search")
+    @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
+    public List<EntitySearchHit> entitySearch(@RequestParam String q,
+            @RequestParam(defaultValue="celebrity") String type) {
+        if(q.length()>150 || !List.of("celebrity","event","item","brand","category","retailer","all").contains(type))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid search");
+        String term=q.strip().toLowerCase(java.util.Locale.ROOT);
+        if(term.isEmpty())return List.of();
+        return jdbc.query("""
+            WITH hits AS (
+              SELECT 'celebrity' AS kind,p.celebrity AS label,p.celebrity,NULL::uuid AS event_id,NULL::uuid AS item_id
+                FROM starcloset_published_item p
+              UNION ALL SELECT 'event',p.event_name,p.celebrity,p.event_id,NULL::uuid FROM starcloset_published_item p
+              UNION ALL SELECT 'item',p.item_name,p.celebrity,p.event_id,p.id FROM starcloset_published_item p
+              UNION ALL SELECT 'brand',p.brand,NULL,NULL::uuid,NULL::uuid FROM starcloset_published_item p
+              UNION ALL SELECT 'category',p.category,NULL,NULL::uuid,NULL::uuid FROM starcloset_published_item p
+              UNION ALL SELECT 'retailer',substring(i.retailer_url from '^https://([^/?#:@]+)'),NULL,NULL::uuid,NULL::uuid
+                FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id
+                WHERE i.match_type IN ('EXACT','SIMILAR')
+            ), matches AS (
+              SELECT DISTINCT kind,label,celebrity,event_id,item_id FROM hits
+              WHERE (?='all' OR kind=?) AND label IS NOT NULL AND strpos(lower(label),?)>0
+            )
+            SELECT * FROM matches ORDER BY CASE WHEN lower(label)=? THEN 0 ELSE 1 END,kind,lower(label),label,celebrity,event_id,item_id LIMIT 30
+            """,(rs,n)->new EntitySearchHit(rs.getString("kind"),rs.getString("label"),rs.getString("celebrity"),
+                rs.getObject("event_id",UUID.class),rs.getObject("item_id",UUID.class)),type,type,term,term);
+    }
+
     // Compute public URL slugs before filtering/pagination, so collisions are handled consistently.
     // Double hyphens are reserved for UUID disambiguation; ordinary slugs never contain them.
     private static final String PUBLIC_CELEBRITY_GROUPS = """
