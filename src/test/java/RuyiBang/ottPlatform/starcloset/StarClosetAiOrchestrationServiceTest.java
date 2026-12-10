@@ -104,4 +104,14 @@ class StarClosetAiOrchestrationServiceTest {
         config.put("AI_OPENROUTER_LOCAL_DAILY_LIMIT","1");
         assertEquals(1,service(config).routes(Capability.VISION).size());
     }
+    @Test void paidResearchPolicyDoesNotAuthorizeUnverifiedOrAutomaticCalls(){
+        var c=config("OPENAI","example-model");
+        c.put("AI_PAID_RESEARCH_ENABLED","true");
+        c.put("AI_OPENAI_TEXT_MODEL","example-model");
+        assertTrue(service(c).paidResearchEnabled());
+        assertTrue(service(c).routes(Capability.TEXT).isEmpty());
+        assertTrue(service(c).routes(Capability.VISION).isEmpty());
+        assertFalse(service(c).reserve(new Route(Provider.OPENAI,"example-model",Capability.TEXT)));
+        assertTrue(service(c).reservePaidTextTest(new Route(Provider.OPENAI,"example-model",Capability.TEXT)).isEmpty());
+    }
 }
