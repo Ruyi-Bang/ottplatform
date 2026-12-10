@@ -42,6 +42,10 @@ public class StarClosetEventResearchService {
         Description and SEO should be short factual editorial suggestions, not promotional claims.
         """;
 
+    public boolean hasEligibleRoutes(){
+        return !orchestration.routes(Capability.SEARCH).isEmpty()||!orchestration.routes(Capability.TEXT).isEmpty();
+    }
+
     public Research research(Enrichment original){
         List<Evidence> sources=new ArrayList<>();
         String own=String.join(" · ",List.of(original.sourceTitle(),original.celebrityName(),original.eventName(),
