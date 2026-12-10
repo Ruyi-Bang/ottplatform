@@ -23,6 +23,7 @@ public class StarClosetRetailerAnalyticsController {
         this.jdbc=jdbc;this.enabled=enabled;
     }
     public record CollectionStatus(boolean enabled){}
+    public record RetentionStatus(String status,boolean collectionEnabled,String cutoffDate,String checkedAt,Long expiredAggregateRows,String oldestAggregateDate){}
     public record BrandClicks(String brand,long clicks){}
     public record Report(String status,String startDate,String endDate,String checkedAt,Long clicks,Long exact,Long similar,List<BrandClicks> brands){}
     static final class ClickBudget{
@@ -36,7 +37,9 @@ public class StarClosetRetailerAnalyticsController {
         }
     }
     static boolean allowedOrigin(String origin){return origin!=null&&ORIGINS.contains(origin);}
-    static boolean allowsPrivacy(String gpc,String dnt){return !"1".equals(gpc)&&!"1".equals(dnt);}
+    static boolean allowsPrivacy(String gpc,String dnt){return !"1".equals(gpc)&&!"1".equals(dnt)&&!"yes".equalsIgnoreCase(dnt);}
+    static LocalDate retentionCutoff(LocalDate today){return today.minusDays(89);}
+    static String retentionStatus(long expired){return expired>0?"EXPIRED_ROWS_PRESENT":"NO_EXPIRED_ROWS";}
     static String brandBucket(String value){
         if(value==null)return "(unknown)";
         String label=value.strip().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);
@@ -78,6 +81,22 @@ public class StarClosetRetailerAnalyticsController {
             // No URL, visitor attributes, or database exception text is logged by this controller.
             return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).build();
         }finally{slots.release();}
+    }
+    /** Read-only even when collection is disabled. Empty tables do not prove maintenance is scheduled. */
+    @GetMapping("/api/starcloset/manual/analytics/retention-status")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    public ResponseEntity<RetentionStatus> retention(){
+        LocalDate cutoff=retentionCutoff(LocalDate.now(ZoneOffset.UTC));
+        try{
+            var result=jdbc.queryForObject("""
+                SELECT count(*) FILTER(WHERE day<?) AS expired_rows,min(day) AS oldest_day
+                FROM starcloset_retailer_click_daily
+                """,(rs,n)->new RetentionStatus(retentionStatus(rs.getLong("expired_rows")),enabled,cutoff.toString(),
+                    Instant.now().toString(),rs.getLong("expired_rows"),rs.getString("oldest_day")),cutoff);
+            if(result!=null)return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+        }catch(DataAccessException ex){/* Unavailable is not zero expired rows. */}
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new RetentionStatus("UNAVAILABLE",enabled,
+            cutoff.toString(),Instant.now().toString(),null,null));
     }
     @GetMapping("/api/starcloset/manual/analytics/retailer-clicks")
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
