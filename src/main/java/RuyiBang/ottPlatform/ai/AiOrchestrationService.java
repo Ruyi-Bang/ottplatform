@@ -123,6 +123,7 @@ public class AiOrchestrationService {
                 rs -> { counts.put(rs.getString("provider")+":"+rs.getString("period"), rs.getInt("attempts")); },
                 today, today.withDayOfMonth(1));
         } catch (DataAccessException ex) { available = false; }
+        boolean metricsAvailable=available&&metricsTableAvailable();
         List<ProviderStatus> providers = new ArrayList<>();
         for (Provider provider : Provider.values()) {
             List<Route> active = Arrays.stream(Capability.values()).flatMap(c -> routes(c).stream())
@@ -130,13 +131,18 @@ public class AiOrchestrationService {
             boolean key = !credential(provider).isBlank();
             String status = !key ? "NOT_CONFIGURED" : !enabled() ? "SERVICE_DISABLED" :
                 provider==Provider.OPENAI || provider==Provider.ANTHROPIC ? "PAID_BLOCKED" :
-                active.isEmpty() ? "NOT_VERIFIED" : !available ? "LEDGER_UNAVAILABLE" : "ELIGIBLE";
+                active.isEmpty() ? "NOT_VERIFIED" : !available ? "LEDGER_UNAVAILABLE" : !metricsAvailable ? "METRICS_LEDGER_UNAVAILABLE" : "ELIGIBLE";
             providers.add(new ProviderStatus(provider,key,Boolean.parseBoolean(setting(provider,"ENABLED")),
                 setting(provider,"VERIFIED_UNTIL"),limit(provider,"DAILY_LIMIT"),limit(provider,"MONTHLY_LIMIT"),
                 available?counts.getOrDefault(provider.name()+":DAY",0):null,
                 available?counts.getOrDefault(provider.name()+":MONTH",0):null,active,status));
         }
         return new Overview(enabled(),true,0,available,List.copyOf(providers));
+    }
+
+    private boolean metricsTableAvailable(){
+        try{jdbc.queryForObject("SELECT count(*) FROM (SELECT id FROM starcloset_ai_attempt LIMIT 1) AS ledger",Long.class);return true;}
+        catch(DataAccessException ex){return false;}
     }
 
     /** Counts attempts, not successful responses. No refund on timeout or failure. */
@@ -192,7 +198,7 @@ public class AiOrchestrationService {
         Long inputTokens,Long outputTokens,long inputReports,long outputReports,Long returnedImages,Double averageLatencyMs) {}
     public record UsageMetrics(boolean available,String since,String checkedAt,List<UsageRow> rows) {}
 
-    /** Rolling 30 days, bounded grouping; provider responses are not editorial acceptance or invoices. */
+    /** Rolling 30 days, grouped by provider, capability and model; provider responses are not editorial acceptance or invoices. */
     public UsageMetrics metrics(){
         Instant now=Instant.now(),since=now.minus(Duration.ofDays(30));
         try{
@@ -201,7 +207,7 @@ public class AiOrchestrationService {
                   count(*) FILTER(WHERE outcome='RESPONSE_RECEIVED') AS responses,
                   count(*) FILTER(WHERE outcome NOT IN ('RESERVED','RESPONSE_RECEIVED')) AS failures,
                   count(*) FILTER(WHERE outcome='RESERVED') AS unresolved,
-                  sum(input_tokens) AS input_tokens,sum(output_tokens) AS output_tokens,
+                  sum(input_tokens)::bigint AS input_tokens,sum(output_tokens)::bigint AS output_tokens,
                   count(input_tokens) AS input_reports,count(output_tokens) AS output_reports,
                   sum(returned_images) AS returned_images,avg(duration_ms)::double precision AS average_latency
                 FROM starcloset_ai_attempt WHERE started_at>=?
