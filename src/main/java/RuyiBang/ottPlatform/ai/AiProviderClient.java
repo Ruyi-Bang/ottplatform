@@ -28,6 +28,38 @@ public class AiProviderClient {
         this.client = new RestTemplate(factory);
     }
 
+    static Long tokenCount(JsonNode value){
+        return value.isIntegralNumber()&&value.canConvertToLong()&&value.longValue()>=0&&value.longValue()<=100000000L?value.longValue():null;
+    }
+    private static final class Observation{
+        Long input,output;Integer images;
+        void usage(JsonNode response){
+            if(response==null)return;
+            JsonNode usage=response.path("usage");
+            input=tokenCount(usage.path("prompt_tokens"));output=tokenCount(usage.path("completion_tokens"));
+        }
+    }
+    private <T> Optional<T> tracked(Route route,java.util.function.Function<Observation,Optional<T>> request){
+        var reservation=orchestration.reserveTracked(route);
+        if(reservation.isEmpty())return Optional.empty();
+        long start=System.nanoTime();Observation observation=new Observation();
+        String outcome="INVALID_RESPONSE";Integer status=null;
+        try{
+            Optional<T> result=request.apply(observation);
+            if(result.isPresent())outcome="RESPONSE_RECEIVED";
+            return result;
+        }catch(org.springframework.web.client.RestClientResponseException ex){
+            outcome="HTTP_ERROR";status=ex.getStatusCode().value();throw ex;
+        }catch(org.springframework.web.client.ResourceAccessException ex){
+            outcome="TRANSPORT_ERROR";throw ex;
+        }catch(RuntimeException ex){
+            outcome="CLIENT_ERROR";throw ex;
+        }finally{
+            orchestration.finishTracked(reservation.get(),outcome,(System.nanoTime()-start)/1000000L,
+                observation.input,observation.output,observation.images,status);
+        }
+    }
+
     /** OpenAI is wired but remains ineligible under strict zero-additional-spend policy. */
     public Optional<JsonNode> vision(Route route, String instruction, byte[] jpeg) {
         if (route.capability()!=Capability.VISION || jpeg==null || jpeg.length==0 || jpeg.length>300*1024 ||
@@ -39,7 +71,8 @@ public class AiProviderClient {
             case OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions";
             default -> null;
         };
-        if (endpoint==null || !orchestration.reserve(route)) return Optional.empty();
+        if (endpoint==null) return Optional.empty();
+        return tracked(route,observation->{
         String dataUrl="data:image/jpeg;base64,"+Base64.getEncoder().encodeToString(jpeg);
         List<Map<String,Object>> parts=List.of(Map.of("type","text","text",instruction),
             Map.of("type","image_url","image_url",Map.of("url",dataUrl)));
@@ -52,7 +85,10 @@ public class AiProviderClient {
         headers.setBearerAuth(orchestration.credential(route.provider()));
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-        return Optional.ofNullable(client.postForObject(endpoint,new HttpEntity<>(body,headers),JsonNode.class));
+        JsonNode json=client.postForObject(endpoint,new HttpEntity<>(body,headers),JsonNode.class);
+        observation.usage(json);
+        return Optional.ofNullable(json);
+        });
     }
 
     /** One bounded text inference, without provider tools or automatic retries. */
@@ -66,7 +102,8 @@ public class AiProviderClient {
             case OPENAI -> "https://api.openai.com/v1/chat/completions";
             default -> null;
         };
-        if(endpoint==null||!orchestration.reserve(route))return Optional.empty();
+        if(endpoint==null)return Optional.empty();
+        return tracked(route,observation->{
         HttpHeaders headers=new HttpHeaders();
         headers.setBearerAuth(orchestration.credential(route.provider()));
         headers.setContentType(MediaType.APPLICATION_JSON);
@@ -85,9 +122,11 @@ public class AiProviderClient {
         try{
             JsonNode json=mapper.readTree(response);
             if(json==null)return Optional.empty();
+            observation.usage(json);
             String content=json.path("choices").path(0).path("message").path("content").asText("");
             return content.isBlank()||content.length()>8000?Optional.empty():Optional.of(content);
         }catch(IOException ex){return Optional.empty();}
+        });
     }
 
     /** Text-to-image only: no source photograph, retailer credentials or personal details leave the service. */
@@ -96,7 +135,8 @@ public class AiProviderClient {
             !FLUX_MODEL.equals(route.model()) || prompt==null || prompt.isBlank() || prompt.length()>2048)
             return Optional.empty();
         String account=orchestration.cloudflareAccountId();
-        if(!account.matches("[a-fA-F0-9]{32}") || !orchestration.reserve(route))return Optional.empty();
+        if(!account.matches("[a-fA-F0-9]{32}"))return Optional.empty();
+        return tracked(route,observation->{
         var uri=java.net.URI.create("https://api.cloudflare.com/client/v4/accounts/"+account+"/ai/run/"+FLUX_MODEL);
         HttpHeaders headers=new HttpHeaders();
         headers.setBearerAuth(orchestration.credential(route.provider()));
@@ -112,8 +152,11 @@ public class AiProviderClient {
         try{
             JsonNode json=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response);
             if(json==null||!json.path("success").asBoolean(false))return Optional.empty();
-            return decodeGeneratedImage(json.path("result").path("image").asText(""));
+            Optional<byte[]> image=decodeGeneratedImage(json.path("result").path("image").asText(""));
+            if(image.isPresent())observation.images=1;
+            return image;
         }catch(IOException ex){return Optional.empty();}
+        });
     }
 
     static Optional<byte[]> decodeGeneratedImage(String encoded){
@@ -126,7 +169,8 @@ public class AiProviderClient {
 
     public Optional<Map<?,?>> search(Route route,String query) {
         if(route.provider()!=Provider.BRAVE || route.capability()!=Capability.SEARCH || query==null ||
-            query.isBlank() || query.length()>1500 || !orchestration.reserve(route)) return Optional.empty();
+            query.isBlank() || query.length()>1500) return Optional.empty();
+        return tracked(route,observation->{
         var uri=UriComponentsBuilder.fromUriString("https://api.search.brave.com/res/v1/web/search")
             .queryParam("q","{query}").queryParam("count",15).queryParam("safesearch","strict")
             .encode().buildAndExpand(query).toUri();
@@ -134,5 +178,6 @@ public class AiProviderClient {
         headers.setAccept(List.of(MediaType.APPLICATION_JSON));
         headers.set("X-Subscription-Token",orchestration.credential(route.provider()));
         return Optional.ofNullable(client.exchange(uri,HttpMethod.GET,new HttpEntity<Void>(headers),Map.class).getBody());
+        });
     }
 }
