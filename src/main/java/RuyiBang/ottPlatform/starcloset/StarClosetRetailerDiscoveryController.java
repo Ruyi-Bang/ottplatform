@@ -52,7 +52,9 @@ public class StarClosetRetailerDiscoveryController {
     public record Lookup(@NotBlank @Size(max=150) String itemName,
                          @Size(max=100) String brand,
                          @Size(max=100) String color) {}
-    public record Candidate(String title, String url, String retailer) {}
+    public record Candidate(String title, String url, String retailer, String source, List<String> matchSignals) {
+        public Candidate(String title,String url,String retailer){this(title,url,retailer,"SEARCH_RESULT",List.of());}
+    }
     public record Result(List<Candidate> candidates) {}
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -60,7 +62,7 @@ public class StarClosetRetailerDiscoveryController {
         if (domains.isEmpty()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No approved retailer domains are configured.");
         if (!slots.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Retailer discovery is busy.");
         try {
-            String terms = String.join(" ", clean(lookup.brand()), clean(lookup.color()), clean(lookup.itemName())).strip().replaceAll("\\s+", " ");
+            String terms = String.join(" ", clean(known(lookup.brand())), clean(known(lookup.color())), clean(lookup.itemName())).strip().replaceAll("\\s+", " ");
             if (terms.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a fashion item name.");
             // Reuse reviewed catalog data first; do not retain raw external
             // search results until provider storage rights have been confirmed.
@@ -73,7 +75,7 @@ public class StarClosetRetailerDiscoveryController {
             String query = terms.substring(0, Math.min(terms.length(), 170)) + " shop (" + sites + ")";
             Map<?,?> body = client.search(routes.getFirst(),query).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Free search allowance unavailable. Enter a retailer link manually."));
-            return new Result(parseCandidates(body, domains));
+            return new Result(rankCandidates(body,domains,lookup,false));
         } catch (RestClientException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Retailer search provider is unavailable.");
         } finally {
@@ -82,24 +84,84 @@ public class StarClosetRetailerDiscoveryController {
     }
 
     private List<Candidate> catalogCandidates(Lookup lookup) {
-        if (lookup.brand() == null || lookup.brand().isBlank()) return List.of();
-        String color = lookup.color() == null ? "" : lookup.color().strip();
+        if (known(lookup.brand()).isBlank()) return List.of();
+        String color = known(lookup.color());
         List<Map<String,Object>> rows = jdbc.queryForList("""
             SELECT DISTINCT i.item_name AS title, i.retailer_url AS url
             FROM starcloset_item_draft i JOIN starcloset_published_item p ON p.id=i.id
             WHERE lower(trim(i.item_name))=lower(trim(?)) AND lower(trim(i.brand))=lower(trim(?))
               AND (?='' OR lower(trim(i.color))=lower(trim(?)))
               AND i.retailer_url IS NOT NULL AND i.match_type IS NOT NULL
-            LIMIT 15
+            ORDER BY title,url LIMIT 15
             """, lookup.itemName(), lookup.brand(), color, color);
-        return parseCandidates(Map.of("web", Map.of("results", rows)), domains);
+        return rankCandidates(Map.of("web", Map.of("results", rows)), domains,lookup,true);
     }
 
     private static String clean(String value) {
         return value == null ? "" : value.replaceAll("[^\\p{L}\\p{N} .,'-]", " ").replaceAll("\\s+", " ").strip();
     }
 
+    private static String known(String value){
+        String trimmed=value==null?"":value.strip();
+        return Set.of("","unknown","n/a","na","none","unbranded","not known","unspecified").contains(trimmed.toLowerCase(Locale.ROOT))?"":trimmed;
+    }
+    private static String normalizedWords(String value){
+        return java.text.Normalizer.normalize(known(value),java.text.Normalizer.Form.NFKD)
+            .replaceAll("\\p{M}+","").toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+"," ").strip();
+    }
+    private static Set<String> words(String value){
+        String normalized=normalizedWords(value);
+        if(normalized.isBlank())return Set.of();
+        Set<String> result=new LinkedHashSet<>(Arrays.asList(normalized.split(" +")));
+        result.removeAll(Set.of("the","a","an","and","of","in","for","with","by","shop","women","men","womens","mens"));
+        return result;
+    }
+    private static boolean phrase(String title,String expected){
+        String value=normalizedWords(expected);
+        return !value.isBlank()&&(" "+title+" ").contains(" "+value+" ");
+    }
+    private record Ranked(Candidate candidate,int score,int ordinal){}
+
+    /** Compare candidate titles against reviewed metadata; ranking is NOT exact-product verification.
+     * No new network calls, model inference, or raw search response storage.
+     */
+    static List<Candidate> rankCandidates(Map<?,?> body,Set<String> allowed,Lookup lookup,boolean reviewedCatalog){
+        var results=collectCandidates(body,allowed);
+        var itemWords=words(lookup.itemName());
+        String brand=known(lookup.brand()),color=known(lookup.color());
+        List<Ranked> ranked=new ArrayList<>();
+        for(int i=0;i<results.size();i++){
+            Candidate c=results.get(i);
+            String title=normalizedWords(c.title());
+            Set<String> titleWords=words(c.title());
+            long overlap=itemWords.stream().filter(titleWords::contains).count();
+            boolean item=phrase(title,lookup.itemName());
+            boolean brandMatch=!brand.isBlank()&&(reviewedCatalog||phrase(title,brand));
+            boolean colorMatch=!color.isBlank()&&(reviewedCatalog||phrase(title,color));
+            int score=(item?40:0)+(itemWords.isEmpty()?0:(int)(30*overlap/itemWords.size()))+(brandMatch?30:0)+(colorMatch?15:0);
+            List<String> signals=new ArrayList<>();
+            if(reviewedCatalog){
+                signals.add("Previously published catalog match");
+                signals.add("Saved item name and brand match");
+                if(colorMatch)signals.add("Saved color matches");
+            }else{
+                if(item)signals.add("Title includes item name");
+                else if(overlap>0)signals.add("Title includes "+overlap+" of "+itemWords.size()+" item terms");
+                if(brandMatch)signals.add("Title includes brand");
+                if(colorMatch)signals.add("Title includes color");
+                if(signals.isEmpty())signals.add("No reviewed metadata match in title");
+            }
+            ranked.add(new Ranked(new Candidate(c.title(),c.url(),c.retailer(),reviewedCatalog?"REVIEWED_CATALOG":"SEARCH_RESULT",List.copyOf(signals)),score,i));
+        }
+        return ranked.stream().sorted(Comparator.comparingInt(Ranked::score).reversed().thenComparingInt(Ranked::ordinal))
+            .limit(5).map(Ranked::candidate).toList();
+    }
+
     static List<Candidate> parseCandidates(Map<?,?> body, Set<String> allowed) {
+        return collectCandidates(body,allowed).stream().limit(5).toList();
+    }
+
+    private static List<Candidate> collectCandidates(Map<?,?> body, Set<String> allowed) {
         if (body == null || !(body.get("web") instanceof Map<?,?> web)
                 || !(web.get("results") instanceof List<?> results)) return List.of();
         List<Candidate> output = new ArrayList<>();
@@ -120,7 +182,7 @@ public class StarClosetRetailerDiscoveryController {
                 String canonical = url.toASCIIString();
                 if (canonical.length() > 2048 || !seen.add(canonical)) continue;
                 output.add(new Candidate(title.substring(0, Math.min(title.length(), 300)), canonical, normalized));
-                if (output.size() == 5) break;
+                if (output.size() == 15) break;
             } catch (IllegalArgumentException ignored) { /* malformed result */ }
         }
         return List.copyOf(output);
