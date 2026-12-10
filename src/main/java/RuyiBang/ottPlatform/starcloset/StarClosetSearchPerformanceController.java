@@ -36,8 +36,8 @@ public class StarClosetSearchPerformanceController {
     private final boolean enabled;
     private final String clientId,clientSecret,refreshToken;
     private final ReentrantLock lock=new ReentrantLock();
-    private volatile Report cached;
-    private volatile Instant nextRequest=Instant.EPOCH;
+    private final Map<Integer,Report> reportCache=new HashMap<>();
+    private final Map<Integer,Instant> reportNext=new HashMap<>();
 
     public StarClosetSearchPerformanceController(ObjectMapper json,
         @Value("${STAR_CLOSET_SEARCH_CONSOLE_ENABLED:false}") boolean enabled,
@@ -50,8 +50,10 @@ public class StarClosetSearchPerformanceController {
     public record Report(String status,String property,String startDate,String endDate,String checkedAt,
                          Long clicks,Long impressions,Double ctr,Double position,List<Day> days){}
     @GetMapping
-    public ResponseEntity<Report> report(){
-        Report result=load();
+    public ResponseEntity<Report> report(@RequestParam(name="days",defaultValue="28") int days){
+        LocalDate end=LocalDate.now(PACIFIC).minusDays(3);
+        if(!validDays(days))return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(empty("INVALID_RANGE",end.minusDays(27),end));
+        Report result=load(days,end.minusDays(days-1L),end);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
     public record Inspection(String status,String property,String path,String checkedAt,String verdict,String coverageState,
@@ -124,32 +126,36 @@ public class StarClosetSearchPerformanceController {
     public record BreakdownRow(String key,long clicks,long impressions,Double ctr,Double position){}
     public record Breakdown(String status,String property,String dimension,String startDate,String endDate,String checkedAt,List<BreakdownRow> rows){}
     @GetMapping("/breakdown")
-    public ResponseEntity<Breakdown> breakdown(@RequestParam String dimension){
-        LocalDate end=LocalDate.now(PACIFIC).minusDays(3),start=end.minusDays(27);
+    public ResponseEntity<Breakdown> breakdown(@RequestParam String dimension,@RequestParam(name="days",defaultValue="28") int days){
+        LocalDate end=LocalDate.now(PACIFIC).minusDays(3);
+        if(!validDays(days))return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(emptyBreakdown("INVALID_RANGE",null,end.minusDays(27),end,Instant.now()));
+        LocalDate start=end.minusDays(days-1L);
         if(!validDimension(dimension))return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(emptyBreakdown("INVALID_DIMENSION",null,start,end,Instant.now()));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(loadBreakdown(dimension,start,end));
     }
+    static boolean validDays(int days){return days==7||days==28||days==90;}
     static boolean validDimension(String dimension){return "page".equals(dimension)||"query".equals(dimension);}
     private Breakdown loadBreakdown(String dimension,LocalDate start,LocalDate end){
         if(!enabled||clientId.isBlank()||clientSecret.isBlank()||refreshToken.isBlank())return emptyBreakdown("NOT_CONFIGURED",dimension,start,end,Instant.now());
         if(!breakdownLock.tryLock())return emptyBreakdown("BUSY",dimension,start,end,Instant.now());
         try{
             Instant now=Instant.now();
-            Breakdown current=breakdownCache.get(dimension);
-            if(now.isBefore(breakdownNext.getOrDefault(dimension,Instant.EPOCH))){
+            String cacheKey=dimension+":"+start.until(end,java.time.temporal.ChronoUnit.DAYS);
+            Breakdown current=breakdownCache.get(cacheKey);
+            if(now.isBefore(breakdownNext.getOrDefault(cacheKey,Instant.EPOCH))){
                 if(current!=null&&current.startDate().equals(start.toString())&&current.endDate().equals(end.toString()))return current;
                 return emptyBreakdown("COOLDOWN",dimension,start,end,now);
             }
-            breakdownNext.put(dimension,now.plusSeconds(900));
+            breakdownNext.put(cacheKey,now.plusSeconds(900));
             String access=readOnlyAccessToken();
             String body=json.writeValueAsString(Map.of("startDate",start.toString(),"endDate",end.toString(),
                 "dimensions",List.of(dimension),"type","web","aggregationType","page".equals(dimension)?"auto":"byProperty","dataState","final","rowLimit",BREAKDOWN_LIMIT));
             Breakdown result=parseBreakdown(post(QUERY,"application/json",body,access),dimension,start,end,Instant.now());
-            breakdownCache.put(dimension,result);
+            breakdownCache.put(cacheKey,result);
             return result;
         }catch(Exception ex){
             Breakdown result=emptyBreakdown("UNAVAILABLE",dimension,start,end,Instant.now());
-            breakdownCache.put(dimension,result);
+            breakdownCache.put(dimension+":"+start.until(end,java.time.temporal.ChronoUnit.DAYS),result);
             return result;
         }finally{breakdownLock.unlock();}
     }
@@ -175,28 +181,36 @@ public class StarClosetSearchPerformanceController {
     private static Breakdown emptyBreakdown(String status,String dimension,LocalDate start,LocalDate end,Instant checked){
         return new Breakdown(status,PROPERTY,dimension,start.toString(),end.toString(),checked.toString(),List.of());
     }
-    private Report load(){
-        LocalDate end=LocalDate.now(PACIFIC).minusDays(3),start=end.minusDays(27);
+    private Report load(int days,LocalDate start,LocalDate end){
         if(!enabled||clientId.isBlank()||clientSecret.isBlank()||refreshToken.isBlank())return empty("NOT_CONFIGURED",start,end);
-        if(Instant.now().isBefore(nextRequest)){Report current=cached;return current==null?empty("COOLDOWN",start,end):current;}
         if(!lock.tryLock())return empty("BUSY",start,end);
         try{
-            if(Instant.now().isBefore(nextRequest))return cached==null?empty("COOLDOWN",start,end):cached;
-            nextRequest=Instant.now().plusSeconds(900);
+            Instant now=Instant.now();
+            Report current=reportCache.get(days);
+            if(now.isBefore(reportNext.getOrDefault(days,Instant.EPOCH))){
+                if(current!=null&&current.startDate().equals(start.toString())&&current.endDate().equals(end.toString()))return current;
+                return empty("COOLDOWN",start,end);
+            }
+            reportNext.put(days,now.plusSeconds(900));
             String access=readOnlyAccessToken();
             String body=json.writeValueAsString(Map.of("startDate",start.toString(),"endDate",end.toString(),
-                "dimensions",List.of("date"),"type","web","aggregationType","byProperty","dataState","final","rowLimit",28));
-            cached=parse(post(QUERY,"application/json",body,access),start,end,Instant.now());
+                "dimensions",List.of("date"),"type","web","aggregationType","byProperty","dataState","final","rowLimit",days));
+            Report result=parse(post(QUERY,"application/json",body,access),start,end,Instant.now());
+            reportCache.put(days,result);
+            return result;
         }catch(Exception ex){
             // Never log provider response bodies, credentials, tokens or exception messages.
-            cached=empty("UNAVAILABLE",start,end);
+            Report result=empty("UNAVAILABLE",start,end);
+            reportCache.put(days,result);
+            return result;
         }finally{lock.unlock();}
-        return cached;
     }
     static Report parse(JsonNode response,LocalDate start,LocalDate end,Instant checked){
+        long window=start.until(end,java.time.temporal.ChronoUnit.DAYS)+1;
+        if(window<1||window>90)throw new IllegalArgumentException("Invalid report window");
         JsonNode rows=response.path("rows");
         if(rows.isMissingNode()||rows.isArray()&&rows.isEmpty())return new Report("NO_DATA",PROPERTY,start.toString(),end.toString(),checked.toString(),null,null,null,null,List.of());
-        if(!rows.isArray()||rows.size()>28)throw new IllegalArgumentException("Invalid rows");
+        if(!rows.isArray()||rows.size()>window)throw new IllegalArgumentException("Invalid rows");
         TreeMap<LocalDate,Day> days=new TreeMap<>();
         long clicks=0,impressions=0;double weightedPosition=0;
         for(JsonNode row:rows){
