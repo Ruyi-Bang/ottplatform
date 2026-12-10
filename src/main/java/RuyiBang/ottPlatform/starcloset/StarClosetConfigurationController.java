@@ -38,8 +38,10 @@ public class StarClosetConfigurationController {
     public StarClosetConfigurationController(JdbcTemplate jdbc){this.jdbc=jdbc;}
     public record Entry(String service,String name,String source,String updatedAt,boolean editable){}
     public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,List<Entry> entries){}
-    public record Change(String name,String value,String expectedUpdatedAt,boolean confirmed){}
-    public record Result(String status){}
+    public record Change(String name,String value,String expectedUpdatedAt,boolean confirmed){
+        @Override public String toString(){return "ConfigurationChange[redacted]";}
+    }
+    public record Result(String status,String message){}
     private static boolean flag(String name){return "true".equalsIgnoreCase(System.getenv(name));}
     private static boolean keyPresent(){byte[] key=null;try{
         key=Base64.getDecoder().decode(Objects.toString(System.getenv("RUYIBANG_CONFIG_KEY"),""));return key.length==32;
@@ -50,6 +52,9 @@ public class StarClosetConfigurationController {
             SELECT has_schema_privilege(current_user,'ruyibang_config','USAGE')
                 AND has_table_privilege(current_user,'ruyibang_config.ottplatform_environment_write','INSERT')
                 AND has_table_privilege(current_user,'ruyibang_config.ottplatform_environment_write','UPDATE')
+                AND has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write','service_name','SELECT')
+                AND has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write','variable_name','SELECT')
+                AND has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write','updated_at','SELECT')
                 AND NOT has_any_column_privilege(current_user,'ruyibang_config.environment_variable','SELECT')
                 AND NOT has_table_privilege(current_user,'ruyibang_config.environment_variable','INSERT,UPDATE,DELETE,TRUNCATE')
                 AND NOT has_any_column_privilege(current_user,'ruyibang_config.token_service_environment','SELECT')
@@ -83,7 +88,7 @@ public class StarClosetConfigurationController {
     }
     @PutMapping
     public ResponseEntity<Result> save(@RequestBody Change change){
-        if(!canWrite())return result(403,"WRITES_LOCKED");
+        if(!canWrite())return result(409,"WRITES_LOCKED");
         if(change==null||change.name()==null||!WRITABLE.contains(change.name())||!change.confirmed()||change.value()==null)
             return result(400,"INVALID_CHANGE");
         byte[] clear=change.value().getBytes(StandardCharsets.UTF_8),key=null;
@@ -117,5 +122,11 @@ public class StarClosetConfigurationController {
         return cipher.doFinal(clear);
     }
     private static ResponseEntity<Status> response(Status s){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(s);}
-    private static ResponseEntity<Result> result(int http,String s){return ResponseEntity.status(http).cacheControl(CacheControl.noStore()).body(new Result(s));}
+    private static ResponseEntity<Result> result(int http,String s){return ResponseEntity.status(http).cacheControl(CacheControl.noStore()).body(new Result(s,switch(s){
+        case "WRITES_LOCKED" -> "Configuration writes are locked until the restricted database role and encryption key are verified.";
+        case "STALE_CONFIGURATION" -> "Configuration changed. Reload the inventory before replacing it.";
+        case "INVALID_CHANGE" -> "Invalid or unconfirmed configuration change.";
+        case "SAVED_RESTART_REQUIRED" -> "Encrypted value saved. Restart required.";
+        default -> "Configuration could not be saved securely.";
+    }));}
 }
