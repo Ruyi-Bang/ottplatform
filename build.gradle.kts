@@ -38,6 +38,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter-params")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testRuntimeOnly("org.junit.platform:junit-platform-console")
 }
 
 tasks.test {
@@ -51,4 +52,19 @@ tasks.test {
 // Keep local credentials available to bootRun but out of distributed JARs.
 tasks.withType<Jar>().configureEach {
     exclude("**/application-local.properties")
+}
+
+// Explicit class selectors avoid Gradle test-name discovery/filter discrepancies.
+tasks.register<JavaExec>("starClosetRegression") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("org.junit.platform.console.ConsoleLauncher")
+    args("execute", "--fail-if-no-tests", "--details=tree", "--disable-ansi-colors")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetCatalogCacheRefreshTest")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetRetailerRankingTest")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetIngestionQualityTest")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetEventResearchStateTest")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetVisionStateTest")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetThumbnailGenerationStateTest")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetSocialCaptionTest")
 }
