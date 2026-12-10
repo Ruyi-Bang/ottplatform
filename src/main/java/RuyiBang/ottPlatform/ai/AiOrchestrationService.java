@@ -47,9 +47,25 @@ public class AiOrchestrationService {
             default -> "";
         };
     }
-    private int limit(Provider provider, String name) {
-        try { return Math.max(0, Integer.parseInt(setting(provider, name))); }
-        catch (NumberFormatException ignored) { return 0; }
+    private int verifiedLimit(Provider provider,String name){
+        try{return Math.max(0,Integer.parseInt(setting(provider,name)));}
+        catch(NumberFormatException ignored){return 0;}
+    }
+    /** Editable local caps can only reduce a separately verified operator ceiling. */
+    public static boolean editableAllowance(Provider provider){
+        return provider==Provider.BRAVE||provider==Provider.GEMINI||provider==Provider.GROQ||provider==Provider.OPENROUTER||provider==Provider.CLOUDFLARE;
+    }
+    public static int cappedAllowance(int ceiling,String local){
+        if(ceiling<=0)return 0;
+        if(local==null)return ceiling;
+        if(!local.matches("0|[1-9][0-9]{0,8}"))return 0;
+        try{return Math.min(ceiling,Integer.parseInt(local));}
+        catch(NumberFormatException ignored){return 0;}
+    }
+    private int limit(Provider provider,String name){
+        int ceiling=verifiedLimit(provider,name);
+        if(!editableAllowance(provider))return ceiling;
+        return cappedAllowance(ceiling,env.getProperty("AI_"+provider.name()+"_LOCAL_"+name));
     }
     public static boolean zeroCostModel(Provider provider, String model) {
         // Ordinary OpenAI and Anthropic API access is metered; no paid fallback
@@ -109,7 +125,7 @@ public class AiOrchestrationService {
 
     public record ProviderStatus(Provider provider, boolean credentialConfigured, boolean enabled,
         String verificationUntil, int dailyLimit, int monthlyLimit, Integer dailyAttempts,
-        Integer monthlyAttempts, List<Route> routes, String status) {}
+        Integer monthlyAttempts, List<Route> routes, String status,int verifiedDailyLimit,int verifiedMonthlyLimit,boolean localAllowanceEditable) {}
     public record Overview(boolean serviceEnabled, boolean freeTierOnly, int monthlyBudgetUsd,
         boolean ledgerAvailable, List<ProviderStatus> providers) {}
 
@@ -135,7 +151,7 @@ public class AiOrchestrationService {
             providers.add(new ProviderStatus(provider,key,Boolean.parseBoolean(setting(provider,"ENABLED")),
                 setting(provider,"VERIFIED_UNTIL"),limit(provider,"DAILY_LIMIT"),limit(provider,"MONTHLY_LIMIT"),
                 available?counts.getOrDefault(provider.name()+":DAY",0):null,
-                available?counts.getOrDefault(provider.name()+":MONTH",0):null,active,status));
+                available?counts.getOrDefault(provider.name()+":MONTH",0):null,active,status,verifiedLimit(provider,"DAILY_LIMIT"),verifiedLimit(provider,"MONTHLY_LIMIT"),editableAllowance(provider)));
         }
         return new Overview(enabled(),true,0,available,List.copyOf(providers));
     }
