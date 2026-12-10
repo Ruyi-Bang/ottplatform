@@ -914,21 +914,41 @@ public class StarClosetDraftController {
     @DeleteMapping("/items/{itemId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteItem(@PathVariable UUID itemId) {
+        List<String> keys=new ArrayList<>(jdbc.query(
+            "SELECT image_object_key,thumbnail_object_key FROM starcloset_item_draft WHERE id=?",
+            (rs,n)->java.util.stream.Stream.of(rs.getString(1),rs.getString(2))
+                .filter(java.util.Objects::nonNull).toList(),itemId)
+            .stream().flatMap(List::stream).toList());
         changed(jdbc.update("DELETE FROM starcloset_item_draft WHERE id=?",itemId));
+        keys.addAll(storage.listKeys("items/"+itemId+"/"));
+        storage.deleteAll(keys);
     }
 
-    /** Discard a wholly unpublished event and its dependent SQL rows atomically.
-     * Private object-store blobs require a separate storage cleanup process. */
+    /** Discard a wholly unpublished event, its dependent SQL rows, and its
+     *  private object-store images. SQL deletes atomically; bucket objects are
+     *  removed after commit (best-effort, failures logged by the storage layer). */
     @DeleteMapping("/{eventId}")
     public ResponseEntity<Void> deleteEvent(@PathVariable UUID eventId,@RequestParam int expectedItemCount) {
+        List<String> keys=new ArrayList<>();
+        List<UUID> itemIds=new ArrayList<>();
+        List<UUID> photoIds=new ArrayList<>();
         transaction.executeWithoutResult(status->{
             var event=jdbc.query("SELECT id FROM starcloset_event_draft WHERE id=? FOR UPDATE",
                 (rs,n)->rs.getObject(1,UUID.class),eventId);
             if(event.isEmpty())throw notFound();
-            var items=jdbc.query("SELECT id FROM starcloset_item_draft WHERE event_id=? ORDER BY id FOR UPDATE",
-                (rs,n)->rs.getObject(1,UUID.class),eventId);
+            var items=jdbc.query("SELECT id,image_object_key,thumbnail_object_key FROM starcloset_item_draft WHERE event_id=? ORDER BY id FOR UPDATE",
+                (rs,n)->{itemIds.add(rs.getObject(1,UUID.class));
+                    return java.util.stream.Stream.of(rs.getString(2),rs.getString(3))
+                        .filter(java.util.Objects::nonNull).toList();},eventId);
+            items.forEach(keys::addAll);
             Long published=jdbc.queryForObject("SELECT count(*) FROM starcloset_published_item WHERE event_id=?",Long.class,eventId);
-            requireDiscardable(expectedItemCount,items.size(),published==null?1:published);
+            requireDiscardable(expectedItemCount,itemIds.size(),published==null?1:published);
+            jdbc.query("SELECT preview_object_key,thumbnail_object_key FROM starcloset_event_cover WHERE event_id=? FOR UPDATE",
+                (rs,n)->{java.util.stream.Stream.of(rs.getString(1),rs.getString(2))
+                    .filter(java.util.Objects::nonNull).forEach(keys::add);return null;},eventId);
+            jdbc.query("SELECT id,preview_object_key FROM starcloset_source_photo WHERE event_id=? FOR UPDATE",
+                (rs,n)->{photoIds.add(rs.getObject(1,UUID.class));
+                    if(rs.getString(2)!=null)keys.add(rs.getString(2));return null;},eventId);
             // Retire linked discoveries through the existing rejection lifecycle.
             jdbc.query("SELECT candidate_key FROM starcloset_ingestion.candidate WHERE catalog_event_id=? ORDER BY candidate_key FOR UPDATE",
                 (rs,n)->rs.getString(1),eventId);
@@ -943,6 +963,11 @@ public class StarClosetDraftController {
                 """,eventId);
             changed(jdbc.update("DELETE FROM starcloset_event_draft WHERE id=?",eventId));
         });
+        // Prefix listing also catches replaced variants no longer referenced in SQL.
+        keys.addAll(storage.listKeys("events/"+eventId+"/"));
+        itemIds.forEach(id->keys.addAll(storage.listKeys("items/"+id+"/")));
+        photoIds.forEach(id->keys.addAll(storage.listKeys("sources/"+id+"/")));
+        storage.deleteAll(keys);
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
