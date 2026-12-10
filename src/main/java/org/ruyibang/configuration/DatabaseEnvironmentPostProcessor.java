@@ -10,7 +10,6 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.sql.DriverManager;
 import java.util.*;
 
 /** Opt-in, startup-only runtime configuration. No migration, network provider calls, or secret logging. */
@@ -35,18 +34,8 @@ public final class DatabaseEnvironmentPostProcessor implements EnvironmentPostPr
         try{
             key=Base64.getDecoder().decode(required("RUYIBANG_CONFIG_KEY"));
             if(key.length!=32)throw new IllegalArgumentException("Invalid configuration key");
-            String url=required("SPRING_DATASOURCE_URL");
-            if(!url.startsWith("jdbc:postgresql:"))throw new IllegalArgumentException("Invalid database bootstrap");
-            Properties props=new Properties();
-            props.setProperty("user",required("SPRING_DATASOURCE_USERNAME"));
-            props.setProperty("password",required("SPRING_DATASOURCE_PASSWORD"));
-            props.setProperty("connectTimeout","5");props.setProperty("socketTimeout","10");
-            props.setProperty("sslmode","require");
-            // Require TLS even if a URL parameter overrides the driver properties.
-            if(url.matches("(?is).*([?&])sslmode=(?!require(?:&|$)|verify-ca(?:&|$)|verify-full(?:&|$))[^&]*.*"))
-                throw new IllegalArgumentException("TLS is required");
             Map<String,Object> values=new LinkedHashMap<>();
-            try(var connection=DriverManager.getConnection(url,props)){
+            try(var connection=ConfigurationDatabase.open()){
                 connection.setReadOnly(true);
                 try(var statement=connection.prepareStatement("""
                     SELECT variable_name,encryption_version,nonce,encrypted_value
