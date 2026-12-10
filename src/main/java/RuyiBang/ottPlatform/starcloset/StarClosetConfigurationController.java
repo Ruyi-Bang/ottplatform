@@ -3,6 +3,10 @@ package RuyiBang.ottPlatform.starcloset;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.AbstractDataSource;
+import org.ruyibang.configuration.ConfigurationDatabase;
+import java.sql.Connection;
+import java.sql.SQLException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import javax.crypto.Cipher;
@@ -32,10 +36,18 @@ public class StarClosetConfigurationController {
         "STAR_CLOSET_BACKEND_HEALTH_MONITOR_ENABLED","SPRINGDOC_API_DOCS_ENABLED","SPRINGDOC_SWAGGER_UI_ENABLED");
     private static final Set<String> BOOTSTRAP=Set.of("SPRING_DATASOURCE_URL","SPRING_DATASOURCE_USERNAME",
         "SPRING_DATASOURCE_PASSWORD","PORT","GPR_USER","GPR_TOKEN","RUYIBANG_CONFIG_ENABLED","RUYIBANG_CONFIG_KEY",
-        "RUYIBANG_CONFIG_MANAGEMENT_ENABLED");
+        "RUYIBANG_CONFIG_MANAGEMENT_ENABLED","RUYIBANG_CONFIG_DB_URL","RUYIBANG_CONFIG_DB_USER","RUYIBANG_CONFIG_DB_PASSWORD");
     private final JdbcTemplate jdbc;
     private final SecureRandom random=new SecureRandom();
-    public StarClosetConfigurationController(JdbcTemplate jdbc){this.jdbc=jdbc;}
+    public StarClosetConfigurationController(){
+        this.jdbc=new JdbcTemplate(new AbstractDataSource(){
+            @Override public Connection getConnection() throws SQLException{return ConfigurationDatabase.open();}
+            @Override public Connection getConnection(String username,String password) throws SQLException{
+                throw new SQLException("Explicit connection credentials are not accepted");
+            }
+        });
+        this.jdbc.setQueryTimeout(10);
+    }
     public record Entry(String service,String name,String source,String updatedAt,boolean editable){}
     public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,List<Entry> entries){}
     public record Change(String name,String value,String expectedUpdatedAt,boolean confirmed){
@@ -47,7 +59,7 @@ public class StarClosetConfigurationController {
         key=Base64.getDecoder().decode(Objects.toString(System.getenv("RUYIBANG_CONFIG_KEY"),""));return key.length==32;
     }catch(Exception e){return false;}finally{if(key!=null)Arrays.fill(key,(byte)0);}}
     private boolean canWrite(){
-        if(!flag("RUYIBANG_CONFIG_MANAGEMENT_ENABLED")||!keyPresent())return false;
+        if(!ConfigurationDatabase.configured()||!flag("RUYIBANG_CONFIG_MANAGEMENT_ENABLED")||!keyPresent())return false;
         try{return Boolean.TRUE.equals(jdbc.queryForObject("""
             SELECT has_schema_privilege(current_user,'ruyibang_config','USAGE')
                 AND NOT EXISTS (
