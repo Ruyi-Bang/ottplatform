@@ -57,6 +57,15 @@ public class StarClosetRetailerDiscoveryController {
     }
     public record Result(List<Candidate> candidates) {}
 
+    /** Preserve expected retailer availability/validation errors before the shared
+     * catch-all advice can translate them to an unrelated HTTP 500. */
+    @org.springframework.web.bind.annotation.ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String, String>> handleRetailerStatus(ResponseStatusException ex) {
+        String message = ex.getReason() == null ? "Retailer discovery is unavailable." : ex.getReason();
+        return ResponseEntity.status(ex.getStatusCode()).cacheControl(CacheControl.noStore())
+                .body(Map.of("message", message));
+    }
+
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     public Result discover(@Valid @RequestBody Lookup lookup) {
         if (domains.isEmpty()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No approved retailer domains are configured.");
