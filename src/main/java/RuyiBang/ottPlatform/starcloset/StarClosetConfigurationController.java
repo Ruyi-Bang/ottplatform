@@ -1,0 +1,121 @@
+package RuyiBang.ottPlatform.starcloset;
+
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.OffsetDateTime;
+import java.util.*;
+
+@RestController
+@RequestMapping("/api/starcloset/manual/configuration")
+@PreAuthorize("hasAuthority('ROLE_ADMIN')")
+public class StarClosetConfigurationController {
+    private static final String SCOPE="OTTPLATFORM";
+    private static final String WRITE_VIEW="ruyibang_config.ottplatform_environment_write";
+    private static final Set<String> WRITABLE=Set.of("CONTENT_COUNTRY","OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY",
+        "OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY","CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID",
+        "TMDB_AUTH_TOKEN","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET",
+        "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN");
+    private static final Set<String> OTT_KEYS=Set.of("CONTENT_COUNTRY","TMDB_URL","TMDB_AUTH_TOKEN","SECURITY_TOKEN_SECRET",
+        "OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY",
+        "CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS",
+        "SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM","SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE",
+        "STAR_CLOSET_SEARCH_CONSOLE_ENABLED","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET",
+        "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN","AI_SERVICE_ENABLED","STAR_CLOSET_STATIC_DEPLOY_HOOK_URL",
+        "STAR_CLOSET_BACKEND_HEALTH_MONITOR_ENABLED","SPRINGDOC_API_DOCS_ENABLED","SPRINGDOC_SWAGGER_UI_ENABLED");
+    private static final Set<String> BOOTSTRAP=Set.of("SPRING_DATASOURCE_URL","SPRING_DATASOURCE_USERNAME",
+        "SPRING_DATASOURCE_PASSWORD","PORT","GPR_USER","GPR_TOKEN","RUYIBANG_CONFIG_ENABLED","RUYIBANG_CONFIG_KEY",
+        "RUYIBANG_CONFIG_MANAGEMENT_ENABLED");
+    private final JdbcTemplate jdbc;
+    private final SecureRandom random=new SecureRandom();
+    public StarClosetConfigurationController(JdbcTemplate jdbc){this.jdbc=jdbc;}
+    public record Entry(String service,String name,String source,String updatedAt,boolean editable){}
+    public record Status(String status,boolean databaseReaderEnabled,boolean writesEnabled,List<Entry> entries){}
+    public record Change(String name,String value,String expectedUpdatedAt,boolean confirmed){}
+    public record Result(String status){}
+    private static boolean flag(String name){return "true".equalsIgnoreCase(System.getenv(name));}
+    private static boolean keyPresent(){byte[] key=null;try{
+        key=Base64.getDecoder().decode(Objects.toString(System.getenv("RUYIBANG_CONFIG_KEY"),""));return key.length==32;
+    }catch(Exception e){return false;}finally{if(key!=null)Arrays.fill(key,(byte)0);}}
+    private boolean canWrite(){
+        if(!flag("RUYIBANG_CONFIG_MANAGEMENT_ENABLED")||!keyPresent())return false;
+        try{return Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT has_schema_privilege(current_user,'ruyibang_config','USAGE')
+                AND has_table_privilege(current_user,'ruyibang_config.ottplatform_environment_write','INSERT')
+                AND has_table_privilege(current_user,'ruyibang_config.ottplatform_environment_write','UPDATE')
+                AND NOT has_any_column_privilege(current_user,'ruyibang_config.environment_variable','SELECT')
+                AND NOT has_table_privilege(current_user,'ruyibang_config.environment_variable','INSERT,UPDATE,DELETE,TRUNCATE')
+                AND NOT has_any_column_privilege(current_user,'ruyibang_config.token_service_environment','SELECT')
+            """,Boolean.class));}catch(Exception e){return false;}
+    }
+    @GetMapping
+    public ResponseEntity<Status> status(){
+        boolean enabled=flag("RUYIBANG_CONFIG_ENABLED"),writable=canWrite();
+        Map<String,Entry> entries=new TreeMap<>();
+        for(String name:OTT_KEYS)entries.put(SCOPE+"/"+name,new Entry(SCOPE,name,
+            System.getenv(name)!=null?"RENDER_ENVIRONMENT":"NOT_CONFIGURED",null,false));
+        for(String name:BOOTSTRAP)entries.put(SCOPE+"/"+name,new Entry(SCOPE,name,
+            System.getenv(name)!=null?"BOOTSTRAP_ENVIRONMENT":"BOOTSTRAP_NOT_SET",null,false));
+        for(String name:System.getenv().keySet()){
+            if(name.matches("[A-Z][A-Z0-9_]{0,127}")&&(name.startsWith("AI_")||name.startsWith("STAR_CLOSET_")||name.startsWith("STARCLOSET_STORAGE_")))
+                entries.putIfAbsent(SCOPE+"/"+name,new Entry(SCOPE,name,"RENDER_ENVIRONMENT",null,false));
+        }
+        for(String name:List.of("SECURITY_TOKEN","SWAGGER_UI_ENABLED"))
+            entries.put("TOKEN_SERVICE/"+name,new Entry("TOKEN_SERVICE",name,"REMOTE_STATUS_UNKNOWN",null,false));
+        try{
+            var stored=jdbc.query("""
+                SELECT service_name,variable_name,updated_at FROM ruyibang_config.environment_metadata
+                ORDER BY service_name,variable_name LIMIT 769
+                """,(rs,i)->new Entry(rs.getString(1),rs.getString(2),"DATABASE_STORED",
+                    rs.getObject(3,OffsetDateTime.class).toString(),false));
+            if(stored.size()>768)throw new IllegalStateException("Too many entries");
+            for(Entry row:stored)entries.put(row.service()+"/"+row.name(),row);
+        }catch(Exception e){return response(new Status("METADATA_UNAVAILABLE",enabled,false,List.copyOf(entries.values())));}
+        if(writable)entries.replaceAll((k,v)->new Entry(v.service(),v.name(),v.source(),v.updatedAt(),SCOPE.equals(v.service())&&WRITABLE.contains(v.name())));
+        return response(new Status("AVAILABLE",enabled,writable,List.copyOf(entries.values())));
+    }
+    @PutMapping
+    public ResponseEntity<Result> save(@RequestBody Change change){
+        if(!canWrite())return result(403,"WRITES_LOCKED");
+        if(change==null||change.name()==null||!WRITABLE.contains(change.name())||!change.confirmed()||change.value()==null)
+            return result(400,"INVALID_CHANGE");
+        byte[] clear=change.value().getBytes(StandardCharsets.UTF_8),key=null;
+        try{
+            if(clear.length<1||clear.length>16384||change.value().isBlank()||change.value().indexOf(0)>=0)
+                return result(400,"INVALID_CHANGE");
+            if("CONTENT_COUNTRY".equals(change.name())&&!change.value().matches("[A-Z]{2}"))
+                return result(400,"INVALID_CHANGE");
+            key=Base64.getDecoder().decode(System.getenv("RUYIBANG_CONFIG_KEY"));
+            byte[] nonce=new byte[12];random.nextBytes(nonce);
+            byte[] encrypted=encrypt(key,change.name(),nonce,clear);
+            int changed;
+            if(change.expectedUpdatedAt()==null){
+                changed=jdbc.update("INSERT INTO "+WRITE_VIEW+" (service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at) VALUES (?,?,1,?,?,now())",
+                    SCOPE,change.name(),nonce,encrypted);
+            }else{
+                var expected=OffsetDateTime.parse(change.expectedUpdatedAt());
+                changed=jdbc.update("UPDATE "+WRITE_VIEW+" SET nonce=?,encrypted_value=?,encryption_version=1,updated_at=now() WHERE service_name=? AND variable_name=? AND updated_at=?",
+                    nonce,encrypted,SCOPE,change.name(),expected);
+            }
+            return changed==1?result(200,"SAVED_RESTART_REQUIRED"):result(409,"STALE_CONFIGURATION");
+        }catch(org.springframework.dao.DuplicateKeyException e){return result(409,"STALE_CONFIGURATION");}
+        catch(Exception e){return result(503,"SAVE_UNAVAILABLE");}
+        finally{Arrays.fill(clear,(byte)0);if(key!=null)Arrays.fill(key,(byte)0);}
+    }
+    static byte[] encrypt(byte[] key,String name,byte[] nonce,byte[] clear)throws Exception{
+        if(key.length!=32||!WRITABLE.contains(name)||nonce.length!=12)throw new IllegalArgumentException();
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,nonce));
+        cipher.updateAAD(("ruyibang-config-v1\n"+SCOPE+"\n"+name).getBytes(StandardCharsets.UTF_8));
+        return cipher.doFinal(clear);
+    }
+    private static ResponseEntity<Status> response(Status s){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(s);}
+    private static ResponseEntity<Result> result(int http,String s){return ResponseEntity.status(http).cacheControl(CacheControl.noStore()).body(new Result(s));}
+}
