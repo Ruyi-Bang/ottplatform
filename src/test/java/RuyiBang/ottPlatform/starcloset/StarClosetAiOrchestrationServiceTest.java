@@ -86,4 +86,22 @@ class StarClosetAiOrchestrationServiceTest {
         assertTrue(service(c).routes(Capability.VISION).isEmpty());
         assertFalse(service(c).reserve(new Route(Provider.OPENAI,"configured-text-model",Capability.TEXT)));
     }
+    @Test void localCapCannotUnlockAnUnverifiedOrPaidNormalRoute(){
+        var config=config("OPENAI","example-model");
+        config.put("AI_OPENAI_LOCAL_DAILY_LIMIT","20");
+        config.put("AI_OPENAI_LOCAL_MONTHLY_LIMIT","100");
+        config.put("AI_LOCAL_TEST_BUDGET_CENTS","500");
+        assertTrue(service(config).routes(Capability.TEXT).isEmpty());
+        assertTrue(service(config).routes(Capability.VISION).isEmpty());
+    }
+    @Test void zeroOrInvalidLocalAllowancePausesEvenVerifiedFreeRoute(){
+        var config=config("OPENROUTER","vendor/vision:free");
+        assertEquals(1,service(config).routes(Capability.VISION).size());
+        config.put("AI_OPENROUTER_LOCAL_DAILY_LIMIT","0");
+        assertTrue(service(config).routes(Capability.VISION).isEmpty());
+        config.put("AI_OPENROUTER_LOCAL_DAILY_LIMIT","invalid");
+        assertTrue(service(config).routes(Capability.VISION).isEmpty());
+        config.put("AI_OPENROUTER_LOCAL_DAILY_LIMIT","1");
+        assertEquals(1,service(config).routes(Capability.VISION).size());
+    }
 }
