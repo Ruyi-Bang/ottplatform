@@ -1,0 +1,43 @@
+-- Apply only after authorized review against the actual database and test branch.
+-- Preserve existing restricted role grants, scope and LOCAL CHECK OPTION.
+-- No stored values, provider credentials, verification attestations or activation flags are changed.
+BEGIN;
+CREATE OR REPLACE VIEW ruyibang_config.ottplatform_environment_write AS
+SELECT service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at
+FROM ruyibang_config.environment_variable
+WHERE service_name='OTTPLATFORM' AND variable_name IN (
+    'CONTENT_COUNTRY',
+    'OPENAI_API_KEY',
+    'GEMINI_API_KEY',
+    'GROQ_API_KEY',
+    'OPENROUTER_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'BRAVE_SEARCH_API_KEY',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_ACCOUNT_ID',
+    'TMDB_AUTH_TOKEN',
+    'STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID',
+    'STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET',
+    'STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN',
+    'SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL',
+    'SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS',
+    'SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE',
+    'SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM',
+    'TMDB_URL',
+    'STARCLOSET_STORAGE_ACCESS_KEY',
+    'STARCLOSET_STORAGE_SECRET_KEY',
+    'STARCLOSET_STORAGE_BUCKET',
+    'STARCLOSET_STORAGE_REGION',
+    'AI_BRAVE_LOCAL_DAILY_LIMIT',
+    'AI_BRAVE_LOCAL_MONTHLY_LIMIT',
+    'AI_GEMINI_LOCAL_DAILY_LIMIT',
+    'AI_GEMINI_LOCAL_MONTHLY_LIMIT',
+    'AI_GROQ_LOCAL_DAILY_LIMIT',
+    'AI_GROQ_LOCAL_MONTHLY_LIMIT',
+    'AI_OPENROUTER_LOCAL_DAILY_LIMIT',
+    'AI_OPENROUTER_LOCAL_MONTHLY_LIMIT',
+    'AI_CLOUDFLARE_LOCAL_DAILY_LIMIT',
+    'AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT'
+)
+WITH LOCAL CHECK OPTION;
+COMMIT;
