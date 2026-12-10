@@ -26,14 +26,20 @@ public class StarClosetConfigurationController {
     private static final Set<String> WRITABLE=Set.of("CONTENT_COUNTRY","OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY",
         "OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY","CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID",
         "TMDB_AUTH_TOKEN","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET",
-        "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN");
+        "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN",
+        "SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS",
+        "SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM",
+        "TMDB_URL","STARCLOSET_STORAGE_ACCESS_KEY","STARCLOSET_STORAGE_SECRET_KEY",
+        "STARCLOSET_STORAGE_BUCKET","STARCLOSET_STORAGE_REGION");
     private static final Set<String> OTT_KEYS=Set.of("CONTENT_COUNTRY","TMDB_URL","TMDB_AUTH_TOKEN","SECURITY_TOKEN_SECRET",
         "OPENAI_API_KEY","GEMINI_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","ANTHROPIC_API_KEY","BRAVE_SEARCH_API_KEY",
         "CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS",
         "SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM","SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE",
         "STAR_CLOSET_SEARCH_CONSOLE_ENABLED","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_ID","STAR_CLOSET_SEARCH_CONSOLE_CLIENT_SECRET",
         "STAR_CLOSET_SEARCH_CONSOLE_REFRESH_TOKEN","AI_SERVICE_ENABLED","STAR_CLOSET_STATIC_DEPLOY_HOOK_URL",
-        "STAR_CLOSET_BACKEND_HEALTH_MONITOR_ENABLED","SPRINGDOC_API_DOCS_ENABLED","SPRINGDOC_SWAGGER_UI_ENABLED");
+        "STAR_CLOSET_BACKEND_HEALTH_MONITOR_ENABLED","SPRINGDOC_API_DOCS_ENABLED","SPRINGDOC_SWAGGER_UI_ENABLED",
+        "STARCLOSET_STORAGE_ACCESS_KEY","STARCLOSET_STORAGE_SECRET_KEY","STARCLOSET_STORAGE_BUCKET",
+        "STARCLOSET_STORAGE_REGION","STARCLOSET_STORAGE_ENDPOINT","STARCLOSET_STORAGE_ENABLED","STARCLOSET_STORAGE_BACKFILL");
     private static final Set<String> BOOTSTRAP=Set.of("SPRING_DATASOURCE_URL","SPRING_DATASOURCE_USERNAME",
         "SPRING_DATASOURCE_PASSWORD","PORT","GPR_USER","GPR_TOKEN","RUYIBANG_CONFIG_ENABLED","RUYIBANG_CONFIG_KEY",
         "RUYIBANG_CONFIG_MANAGEMENT_ENABLED","RUYIBANG_CONFIG_DB_URL","RUYIBANG_CONFIG_DB_USER","RUYIBANG_CONFIG_DB_PASSWORD");
@@ -116,7 +122,7 @@ public class StarClosetConfigurationController {
         try{
             if(clear.length<1||clear.length>16384||change.value().isBlank()||change.value().indexOf(0)>=0)
                 return result(400,"INVALID_CHANGE");
-            if("CONTENT_COUNTRY".equals(change.name())&&!change.value().matches("[A-Z]{2}"))
+            if(!validValue(change.name(),change.value()))
                 return result(400,"INVALID_CHANGE");
             key=Base64.getDecoder().decode(System.getenv("RUYIBANG_CONFIG_KEY"));
             byte[] nonce=new byte[12];random.nextBytes(nonce);
@@ -134,6 +140,21 @@ public class StarClosetConfigurationController {
         }catch(org.springframework.dao.DuplicateKeyException e){return result(409,"STALE_CONFIGURATION");}
         catch(Exception e){return result(503,"SAVE_UNAVAILABLE");}
         finally{Arrays.fill(clear,(byte)0);if(key!=null)Arrays.fill(key,(byte)0);}
+    }
+    static boolean validValue(String name,String value){
+        if(name==null||!WRITABLE.contains(name)||value==null||value.isBlank()||value.indexOf(0)>=0)return false;
+        try{return switch(name){
+            case "CONTENT_COUNTRY" -> value.matches("[A-Z]{2}");
+            case "TMDB_URL" -> "https://api.themoviedb.org/3/".equals(value);
+            case "SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL" -> value.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}");
+            case "SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS" -> value.matches("[1-9][0-9]{0,4}")&&Integer.parseInt(value)<=16384;
+            case "SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE" -> value.matches("[0-2](\\.[0-9]{1,6})?")&&new java.math.BigDecimal(value).compareTo(java.math.BigDecimal.valueOf(2))<=0;
+            case "SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM" -> "true".equals(value)||"false".equals(value);
+            case "STARCLOSET_STORAGE_ACCESS_KEY","STARCLOSET_STORAGE_SECRET_KEY" -> value.matches("[!-~]{1,1024}");
+            case "STARCLOSET_STORAGE_BUCKET" -> value.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")&&!value.contains("..")&&!value.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
+            case "STARCLOSET_STORAGE_REGION" -> value.matches("[a-z0-9][a-z0-9-]{0,63}");
+            default -> true;
+        };}catch(RuntimeException e){return false;}
     }
     static byte[] encrypt(byte[] key,String name,byte[] nonce,byte[] clear)throws Exception{
         if(key.length!=32||!WRITABLE.contains(name)||nonce.length!=12)throw new IllegalArgumentException();
