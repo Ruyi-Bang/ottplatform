@@ -110,12 +110,12 @@ public class StarClosetRetailerAnalyticsController {
             var rows=jdbc.query("""
                 WITH totals AS (
                   SELECT brand,sum(clicks)::bigint AS clicks,
-                    coalesce(sum(clicks) FILTER (WHERE match_type='EXACT'),0)::bigint AS exact,
-                    coalesce(sum(clicks) FILTER (WHERE match_type='SIMILAR'),0)::bigint AS similar
+                    coalesce(sum(clicks) FILTER (WHERE match_type='EXACT'),0)::bigint AS exact_count,
+                    coalesce(sum(clicks) FILTER (WHERE match_type='SIMILAR'),0)::bigint AS similar_count
                   FROM starcloset_retailer_click_daily WHERE day BETWEEN ? AND ? GROUP BY brand
                 )
                 SELECT brand,clicks,sum(clicks) OVER () AS total_clicks,
-                  sum(exact) OVER () AS total_exact,sum(similar) OVER () AS total_similar
+                  sum(exact_count) OVER () AS total_exact,sum(similar_count) OVER () AS total_similar
                 FROM totals ORDER BY clicks DESC,brand LIMIT 25
                 """,(rs,n)->new CountRow(rs.getString("brand"),rs.getLong("clicks"),rs.getLong("total_clicks"),rs.getLong("total_exact"),rs.getLong("total_similar")),start,end);
             if(rows.isEmpty())return response(new Report("NO_DATA",start.toString(),end.toString(),Instant.now().toString(),0L,0L,0L,List.of()));
