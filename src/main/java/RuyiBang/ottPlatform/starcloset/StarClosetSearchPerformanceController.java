@@ -25,6 +25,13 @@ public class StarClosetSearchPerformanceController {
     private static final ZoneId PACIFIC=ZoneId.of("America/Los_Angeles");
     private static final URI TOKEN=URI.create("https://oauth2.googleapis.com/token");
     private static final URI QUERY=URI.create("https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Astarcloset.online/searchAnalytics/query");
+    private static final URI INSPECT=URI.create("https://searchconsole.googleapis.com/v1/urlInspection/index:inspect");
+    private static final String PUBLIC_ORIGIN="https://starcloset.online";
+    private static final java.util.regex.Pattern PUBLIC_PATH=java.util.regex.Pattern.compile(
+        "/(?:catalog|about|contact|privacy|terms|affiliate-disclosure|celebrity/[a-z0-9-]+(?:/event/[a-z0-9-]+(?:/brand/[a-z0-9-]+)?(?:/item/[a-z0-9-]+)?)?)");
+    private final ReentrantLock inspectionLock=new ReentrantLock();
+    private final LinkedHashMap<String,Inspection> inspectionCache=new LinkedHashMap<>();
+    private Instant nextInspection=Instant.EPOCH;
     private final ObjectMapper json;
     private final boolean enabled;
     private final String clientId,clientSecret,refreshToken;
@@ -47,6 +54,69 @@ public class StarClosetSearchPerformanceController {
         Report result=load();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
+    public record Inspection(String status,String property,String path,String checkedAt,String verdict,String coverageState,
+                             String robotsTxtState,String indexingState,String pageFetchState,String lastCrawlTime,
+                             String googleCanonical,String userCanonical,String crawledAs){}
+    @GetMapping("/indexing")
+    public ResponseEntity<Inspection> inspect(@RequestParam String path){
+        if(!validInspectionPath(path))return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(emptyInspection("INVALID_PATH",null,Instant.now()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(loadInspection(path));
+    }
+    static boolean validInspectionPath(String path){
+        return path!=null&&path.length()<=512&&PUBLIC_PATH.matcher(path).matches();
+    }
+    private Inspection loadInspection(String path){
+        Instant now=Instant.now();
+        if(!enabled||clientId.isBlank()||clientSecret.isBlank()||refreshToken.isBlank())return emptyInspection("NOT_CONFIGURED",path,now);
+        if(!inspectionLock.tryLock())return emptyInspection("BUSY",path,now);
+        try{
+            now=Instant.now();
+            Inspection current=inspectionCache.get(path);
+            if(current!=null&&now.isBefore(Instant.parse(current.checkedAt()).plusSeconds(900)))return current;
+            if(now.isBefore(nextInspection))return emptyInspection("COOLDOWN",path,now);
+            nextInspection=now.plusSeconds(60);
+            String access=readOnlyAccessToken();
+            String body=json.writeValueAsString(Map.of("inspectionUrl",PUBLIC_ORIGIN+path,"siteUrl",PROPERTY,"languageCode","en-US"));
+            Inspection result=parseInspection(post(INSPECT,"application/json",body,access),path,Instant.now());
+            inspectionCache.remove(path);
+            if(inspectionCache.size()>=128)inspectionCache.remove(inspectionCache.keySet().iterator().next());
+            inspectionCache.put(path,result);
+            return result;
+        }catch(Exception ex){
+            return emptyInspection("UNAVAILABLE",path,Instant.now());
+        }finally{inspectionLock.unlock();}
+    }
+    static Inspection parseInspection(JsonNode response,String path,Instant checked){
+        if(!validInspectionPath(path))throw new IllegalArgumentException("Invalid public path");
+        JsonNode result=response.path("inspectionResult");
+        if(!result.isObject())throw new IllegalArgumentException("Invalid inspection result");
+        JsonNode index=result.path("indexStatusResult");
+        if(index.isMissingNode()||index.isNull())return emptyInspection("NO_DATA",path,checked);
+        if(!index.isObject())throw new IllegalArgumentException("Invalid index status");
+        if(index.isEmpty())return emptyInspection("NO_DATA",path,checked);
+        return new Inspection("AVAILABLE",PROPERTY,path,checked.toString(),inspectionText(index,"verdict",64),
+            inspectionText(index,"coverageState",512),inspectionText(index,"robotsTxtState",64),inspectionText(index,"indexingState",64),
+            inspectionText(index,"pageFetchState",64),inspectionText(index,"lastCrawlTime",64),inspectionText(index,"googleCanonical",2048),
+            inspectionText(index,"userCanonical",2048),inspectionText(index,"crawledAs",64));
+    }
+    private static String inspectionText(JsonNode index,String field,int max){
+        JsonNode node=index.path(field);
+        if(node.isMissingNode()||node.isNull())return null;
+        if(!node.isTextual()||node.textValue().length()>max)throw new IllegalArgumentException("Invalid inspection field");
+        return node.textValue();
+    }
+    private static Inspection emptyInspection(String status,String path,Instant checked){
+        return new Inspection(status,PROPERTY,path,checked.toString(),null,null,null,null,null,null,null,null,null);
+    }
+    private String readOnlyAccessToken()throws Exception{
+        String form="grant_type=refresh_token&client_id="+encode(clientId)+"&client_secret="+encode(clientSecret)
+            +"&refresh_token="+encode(refreshToken)+"&scope="+encode(SCOPE);
+        JsonNode token=post(TOKEN,"application/x-www-form-urlencoded",form,null);
+        String access=token.path("access_token").asText("");
+        String scope=token.path("scope").asText("");
+        if(access.isBlank()||access.length()>8192||(!scope.isBlank()&&!scope.equals(SCOPE)))throw new IllegalStateException("Read-only authorization unavailable");
+        return access;
+    }
     private Report load(){
         LocalDate end=LocalDate.now(PACIFIC).minusDays(3),start=end.minusDays(27);
         if(!enabled||clientId.isBlank()||clientSecret.isBlank()||refreshToken.isBlank())return empty("NOT_CONFIGURED",start,end);
@@ -55,12 +125,7 @@ public class StarClosetSearchPerformanceController {
         try{
             if(Instant.now().isBefore(nextRequest))return cached==null?empty("COOLDOWN",start,end):cached;
             nextRequest=Instant.now().plusSeconds(900);
-            String form="grant_type=refresh_token&client_id="+encode(clientId)+"&client_secret="+encode(clientSecret)
-                +"&refresh_token="+encode(refreshToken)+"&scope="+encode(SCOPE);
-            JsonNode token=post(TOKEN,"application/x-www-form-urlencoded",form,null);
-            String access=token.path("access_token").asText("");
-            String scope=token.path("scope").asText("");
-            if(access.isBlank()||access.length()>8192||(!scope.isBlank()&&!scope.equals(SCOPE)))throw new IllegalStateException("Read-only authorization unavailable");
+            String access=readOnlyAccessToken();
             String body=json.writeValueAsString(Map.of("startDate",start.toString(),"endDate",end.toString(),
                 "dimensions",List.of("date"),"type","web","aggregationType","byProperty","dataState","final","rowLimit",28));
             cached=parse(post(QUERY,"application/json",body,access),start,end,Instant.now());
