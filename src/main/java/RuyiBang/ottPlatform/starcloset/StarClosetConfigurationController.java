@@ -50,12 +50,18 @@ public class StarClosetConfigurationController {
         if(!flag("RUYIBANG_CONFIG_MANAGEMENT_ENABLED")||!keyPresent())return false;
         try{return Boolean.TRUE.equals(jdbc.queryForObject("""
             SELECT has_schema_privilege(current_user,'ruyibang_config','USAGE')
-                AND has_table_privilege(current_user,'ruyibang_config.ottplatform_environment_write','INSERT')
-                AND has_table_privilege(current_user,'ruyibang_config.ottplatform_environment_write','UPDATE')
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(ARRAY['service_name','variable_name','encryption_version','nonce','encrypted_value','updated_at']) AS col(name)
+                    WHERE NOT has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write',col.name,'INSERT')
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(ARRAY['nonce','encrypted_value','encryption_version','updated_at']) AS col(name)
+                    WHERE NOT has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write',col.name,'UPDATE')
+                )
                 AND has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write','service_name','SELECT')
                 AND has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write','variable_name','SELECT')
                 AND has_column_privilege(current_user,'ruyibang_config.ottplatform_environment_write','updated_at','SELECT')
-                AND NOT has_any_column_privilege(current_user,'ruyibang_config.environment_variable','SELECT')
+                AND NOT has_any_column_privilege(current_user,'ruyibang_config.environment_variable','SELECT,INSERT,UPDATE')
                 AND NOT has_table_privilege(current_user,'ruyibang_config.environment_variable','INSERT,UPDATE,DELETE,TRUNCATE')
                 AND NOT has_any_column_privilege(current_user,'ruyibang_config.token_service_environment','SELECT')
             """,Boolean.class));}catch(Exception e){return false;}
