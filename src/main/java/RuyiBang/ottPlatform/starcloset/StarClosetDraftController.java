@@ -220,6 +220,80 @@ public class StarClosetDraftController {
     public record AppendItems(@NotBlank @Size(max=64) String revision,@AssertTrue boolean mediaPermissionConfirmed,
         @NotNull @Size(min=1,max=8) List<@NotNull @Valid ItemSelection> items) {}
 
+    private static final int DUPLICATE_SCAN_LIMIT=24;
+    private record DuplicatePreview(UUID eventId,String photoId,byte[] bytes) {}
+    public record DuplicatePhotoMatch(UUID eventId,String photoId,String match) {}
+    public record DuplicatePhotoReview(String status,int checked,int unavailable,boolean truncated,
+        List<DuplicatePhotoMatch> matches) {}
+
+    /** Read-only, bounded preflight. The selected celebrity ID is supplied by the editor,
+     * not inferred from the photograph. Only existing local SQL preview copies are read. */
+    @PostMapping(value="/celebrities/{celebrityId}/duplicate-photo-review",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<DuplicatePhotoReview> duplicatePhotoReview(@PathVariable UUID celebrityId,
+            @RequestPart("image") MultipartFile photo,@RequestParam boolean mediaPermissionConfirmed) {
+        if(!mediaPermissionConfirmed)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm permission to use the photograph");
+        if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Image processing busy");
+        try{
+            var identity=jdbc.query("SELECT id FROM starcloset_celebrity WHERE id=?",(rs,n)->rs.getObject(1,UUID.class),celebrityId);
+            if(identity.isEmpty())throw notFound();
+            BufferedImage incoming=decodeImage(photo);
+            try{
+                byte[] input;
+                try{input=photo.getBytes();}
+                catch(IOException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Photo is unavailable");}
+                // Do not fetch object-storage-only rows. Count those as unavailable,
+                // and do not promise complete duplicate prevention for an incomplete scan.
+                var previews=jdbc.query("""
+                    SELECT event_id,photo_id,preview_bytes FROM (
+                        SELECT e.id AS event_id,s.id::text AS photo_id,
+                          CASE WHEN octet_length(s.preview_bytes) BETWEEN 1 AND 1048576 THEN s.preview_bytes END AS preview_bytes,
+                          e.event_date,s.created_at AS added_at
+                        FROM starcloset_event_draft e JOIN starcloset_source_photo s ON s.event_id=e.id
+                        WHERE e.celebrity_id=? AND (s.preview_bytes IS NOT NULL OR s.preview_object_key IS NOT NULL)
+                        UNION ALL
+                        SELECT e.id,'cover',CASE WHEN octet_length(c.preview_bytes) BETWEEN 1 AND 1048576 THEN c.preview_bytes END,
+                          e.event_date,e.created_at
+                        FROM starcloset_event_draft e JOIN starcloset_event_cover c ON c.event_id=e.id
+                        WHERE e.celebrity_id=? AND (c.preview_bytes IS NOT NULL OR c.preview_object_key IS NOT NULL)
+                    ) photos ORDER BY event_date DESC,added_at DESC,event_id,photo_id LIMIT ?
+                    """,(rs,n)->new DuplicatePreview(rs.getObject(1,UUID.class),rs.getString(2),rs.getBytes(3)),
+                    celebrityId,celebrityId,DUPLICATE_SCAN_LIMIT+1);
+                boolean truncated=previews.size()>DUPLICATE_SCAN_LIMIT;
+                int checked=0,unavailable=0;
+                var matches=new ArrayList<DuplicatePhotoMatch>();
+                for(var stored:previews.subList(0,Math.min(previews.size(),DUPLICATE_SCAN_LIMIT))){
+                    if(stored.bytes()==null){unavailable++;continue;}
+                    BufferedImage previous=null;
+                    try{
+                        // Inspect dimensions before decoding stored preview bytes.
+                        try(var stream=ImageIO.createImageInputStream(new ByteArrayInputStream(stored.bytes()))){
+                            if(stream==null){unavailable++;continue;}
+                            var readers=ImageIO.getImageReaders(stream);
+                            if(!readers.hasNext()){unavailable++;continue;}
+                            var reader=readers.next();
+                            try{
+                                reader.setInput(stream,true,true);
+                                if(reader.getWidth(0)<16||reader.getHeight(0)<16||
+                                    (long)reader.getWidth(0)*reader.getHeight(0)>16_000_000L){unavailable++;continue;}
+                                previous=reader.read(0);
+                            }finally{reader.dispose();}
+                        }
+                        var result=StarClosetPhotoFingerprint.compare(input,incoming,stored.bytes(),previous);
+                        if(result==StarClosetPhotoFingerprint.Match.UNAVAILABLE){unavailable++;continue;}
+                        checked++;
+                        if(result!=StarClosetPhotoFingerprint.Match.DIFFERENT)
+                            matches.add(new DuplicatePhotoMatch(stored.eventId(),stored.photoId(),result.name()));
+                    }catch(IOException|RuntimeException ex){unavailable++;}
+                    finally{if(previous!=null)previous.flush();}
+                }
+                String status=!matches.isEmpty()?"REVIEW_REQUIRED":truncated||unavailable>0?"INCOMPLETE":"NO_MATCH_IN_SCANNED_PHOTOS";
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                    new DuplicatePhotoReview(status,checked,unavailable,truncated,List.copyOf(matches)));
+            }finally{incoming.flush();}
+        }finally{slots.release();}
+    }
+
     @GetMapping("/{eventId}/saved-photos")
     public List<SavedPhoto> savedPhotos(@PathVariable UUID eventId) {
         var rows=jdbc.query("""
