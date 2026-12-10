@@ -83,6 +83,38 @@ public class StarClosetRetailerDiscoveryController {
         }
     }
 
+    public record LocalLookup(@NotBlank @Size(max=150) String itemName,
+        @jakarta.validation.constraints.NotNull StarClosetManualController.Category category,
+        @Size(max=100) String brand,@Size(max=100) String color) {}
+
+    /** Reuse published catalog references only. No search route or provider is called. */
+    @PostMapping(value="/catalog-only",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Result> discoverLocal(@Valid @RequestBody LocalLookup lookup) {
+        if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Retailer discovery is busy.");
+        try{
+            String brand=known(lookup.brand()),color=known(lookup.color());
+            List<Map<String,Object>> rows=jdbc.queryForList("""
+                SELECT DISTINCT i.item_name AS title,i.retailer_url AS url
+                FROM starcloset_item_draft i JOIN starcloset_published_item p ON p.id=i.id
+                WHERE lower(trim(i.item_name))=lower(trim(?)) AND i.category=?
+                  AND (?='' OR lower(trim(i.brand))=lower(trim(?)))
+                  AND (?='' OR lower(trim(i.color))=lower(trim(?)))
+                  AND i.retailer_url IS NOT NULL AND i.match_type IN ('EXACT','SIMILAR')
+                ORDER BY title,url LIMIT 15
+                """,lookup.itemName(),lookup.category().name(),brand,brand,color,color);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                new Result(localCandidates(rows,domains,brand,color)));
+        }finally{slots.release();}
+    }
+
+    static List<Candidate> localCandidates(List<Map<String,Object>> rows,Set<String> allowed,String brand,String color){
+        List<String> signals=new ArrayList<>(List.of("Previously published catalog reference","Saved item name and category match"));
+        if(!known(brand).isBlank())signals.add("Saved brand matches");
+        if(!known(color).isBlank())signals.add("Saved color matches");
+        return collectCandidates(Map.of("web",Map.of("results",rows)),allowed).stream().limit(5)
+            .map(c->new Candidate(c.title(),c.url(),c.retailer(),"REVIEWED_CATALOG",List.copyOf(signals))).toList();
+    }
+
     private List<Candidate> catalogCandidates(Lookup lookup) {
         if (known(lookup.brand()).isBlank()) return List.of();
         String color = known(lookup.color());

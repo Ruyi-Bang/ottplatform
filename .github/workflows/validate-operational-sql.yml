@@ -10,6 +10,7 @@ on:
       - 'scripts/sql-tests/**'
       - 'src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetPublishedController.java'
       - 'src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetRetailerAnalyticsController.java'
+      - 'src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetDraftController.java'
       - '.github/workflows/validate-operational-sql.yml'
   workflow_dispatch:
 permissions:
@@ -52,6 +53,12 @@ jobs:
 
       - name: Validate actual retailer report query
         run: python3 scripts/sql-tests/verify-retailer-report.py
+
+      - name: Validate bounded celebrity photo lookup
+        run: python3 scripts/sql-tests/verify-duplicate-photo-query.py
+
+      - name: Validate catalog-only retailer suggestions
+        run: python3 scripts/sql-tests/verify-local-retailer-query.py
 
       - name: Validate actual entity search query
         run: python3 scripts/sql-tests/verify-entity-search.py

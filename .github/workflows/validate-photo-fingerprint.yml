@@ -1,0 +1,26 @@
+name: Validate photo fingerprints
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**/StarClosetPhotoFingerprint*.java'
+      - 'build.gradle.kts'
+      - '.github/workflows/validate-photo-fingerprint.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-fingerprints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and run dependency-free fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/photo-tests"
+          javac -d "$RUNNER_TEMP/photo-tests" src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetPhotoFingerprint.java src/test/java/RuyiBang/ottPlatform/starcloset/StarClosetPhotoFingerprintFixtures.java
+          java -Djava.awt.headless=true -cp "$RUNNER_TEMP/photo-tests" RuyiBang.ottPlatform.starcloset.StarClosetPhotoFingerprintFixtures

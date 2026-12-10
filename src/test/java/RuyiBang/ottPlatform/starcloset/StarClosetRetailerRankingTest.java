@@ -39,4 +39,13 @@ class StarClosetRetailerRankingTest {
         assertTrue(ranked.getFirst().matchSignals().contains("Saved item name and brand match"));
         assertTrue(ranked.getFirst().matchSignals().contains("Saved color matches"));
     }
+    @Test void localReferencesNeverClaimUnknownBrandOrExactMatch(){
+        List<Map<String,Object>> rows=List.of(Map.of("title","Dress","url","https://example.com/dress"),
+            Map.of("title","Dress","url","https://unapproved.example/dress"));
+        var candidates=StarClosetRetailerDiscoveryController.localCandidates(rows,ALLOWED,"Unknown","");
+        assertEquals(1,candidates.size());
+        assertEquals("REVIEWED_CATALOG",candidates.getFirst().source());
+        assertEquals(List.of("Previously published catalog reference","Saved item name and category match"),candidates.getFirst().matchSignals());
+        assertTrue(StarClosetRetailerDiscoveryController.localCandidates(rows,ALLOWED,"Acme","Red").getFirst().matchSignals().contains("Saved brand matches"));
+    }
 }
