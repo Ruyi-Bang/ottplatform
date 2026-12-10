@@ -62,7 +62,7 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true);
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true);
     }
 
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)

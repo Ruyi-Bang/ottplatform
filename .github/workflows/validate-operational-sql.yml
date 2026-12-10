@@ -55,3 +55,6 @@ jobs:
 
       - name: Validate bounded celebrity photo lookup
         run: python3 scripts/sql-tests/verify-duplicate-photo-query.py
+
+      - name: Validate catalog-only retailer suggestions
+        run: python3 scripts/sql-tests/verify-local-retailer-query.py
