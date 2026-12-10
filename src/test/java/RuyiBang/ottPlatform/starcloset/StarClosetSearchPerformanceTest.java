@@ -90,4 +90,26 @@ class StarClosetSearchPerformanceTest {
             """);
         assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parseBreakdown(duplicate,"query",start,end,checked));
     }
+
+    @Test void reportRangesAreExplicitAndLongerWindowsAreAccepted() throws Exception{
+        assertTrue(StarClosetSearchPerformanceController.validDays(7));
+        assertTrue(StarClosetSearchPerformanceController.validDays(28));
+        assertTrue(StarClosetSearchPerformanceController.validDays(90));
+        assertFalse(StarClosetSearchPerformanceController.validDays(0));
+        assertFalse(StarClosetSearchPerformanceController.validDays(91));
+        var first=end.minusDays(89);
+        var response=json.createObjectNode();
+        var rows=response.putArray("rows");
+        for(int n=0;n<90;n++){
+            var row=rows.addObject();
+            row.putArray("keys").add(first.plusDays(n).toString());
+            row.put("clicks",1).put("impressions",10).put("position",5);
+        }
+        var report=StarClosetSearchPerformanceController.parse(response,first,end,checked);
+        assertEquals("AVAILABLE",report.status());
+        assertEquals(90,report.days().size());
+        assertEquals(90L,report.clicks());
+        assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parse(response,end.minusDays(6),end,checked));
+        assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parse(response,end.minusDays(90),end,checked));
+    }
 }
