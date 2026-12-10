@@ -37,4 +37,30 @@ class StarClosetSearchPerformanceTest {
             """);
         assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parse(badCount,start,end,checked));
     }
+
+    @Test void inspectionAcceptsOnlyPublicCanonicalPaths(){
+        for(String path:new String[]{"/catalog","/about","/celebrity/example","/celebrity/example/event/awards/brand/example/item/dress"})
+            assertTrue(StarClosetSearchPerformanceController.validInspectionPath(path),path);
+        for(String path:new String[]{"https://other.example/catalog","//other.example","/admin","/catalog?x=1","/catalog/","/celebrity/../admin","/celebrity/a%2fb","/celebrity/a#x","/celebrity/"+"a".repeat(513)})
+            assertFalse(StarClosetSearchPerformanceController.validInspectionPath(path),path);
+    }
+    @Test void inspectionPreservesGoogleStatusAndMissingFields() throws Exception{
+        var report=StarClosetSearchPerformanceController.parseInspection(json.readTree("""
+            {"inspectionResult":{"indexStatusResult":{"verdict":"PASS","coverageState":"Submitted and indexed","indexingState":"INDEXING_ALLOWED","googleCanonical":"https://starcloset.online/catalog"}}}
+            """),"/catalog",checked);
+        assertEquals("AVAILABLE",report.status());
+        assertEquals("PASS",report.verdict());
+        assertEquals("sc-domain:starcloset.online",report.property());
+        assertEquals("https://starcloset.online/catalog",report.googleCanonical());
+        assertNull(report.lastCrawlTime());
+        var empty=StarClosetSearchPerformanceController.parseInspection(json.readTree("{\"inspectionResult\":{}}"),"/catalog",checked);
+        assertEquals("NO_DATA",empty.status());
+        assertNull(empty.verdict());
+    }
+    @Test void inspectionRejectsMalformedProviderData() throws Exception{
+        var missing=json.readTree("{}");
+        assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parseInspection(missing,"/catalog",checked));
+        var bad=json.readTree("{\"inspectionResult\":{\"indexStatusResult\":{\"verdict\":true}}}");
+        assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parseInspection(bad,"/catalog",checked));
+    }
 }
