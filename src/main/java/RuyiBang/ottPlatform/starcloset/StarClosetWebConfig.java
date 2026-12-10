@@ -34,6 +34,7 @@ public class StarClosetWebConfig {
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(a -> a
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/public/starcloset/**").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.POST,"/public/starcloset/analytics/click/{itemId}").permitAll()
                 .anyRequest().hasAuthority("ROLE_ADMIN"))
             .addFilterBefore(jwt,UsernamePasswordAuthenticationFilter.class)
             .build();
