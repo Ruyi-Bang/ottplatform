@@ -68,4 +68,5 @@ tasks.register<JavaExec>("starClosetRegression") {
     args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetThumbnailGenerationStateTest")
     args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetSocialCaptionTest")
     args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetSearchPerformanceTest")
+    args("--select-class=org.ruyibang.configuration.DatabaseEnvironmentPostProcessorTest")
 }
