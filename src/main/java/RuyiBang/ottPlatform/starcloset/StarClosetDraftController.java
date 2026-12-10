@@ -917,10 +917,40 @@ public class StarClosetDraftController {
         changed(jdbc.update("DELETE FROM starcloset_item_draft WHERE id=?",itemId));
     }
 
+    /** Discard a wholly unpublished event and its dependent SQL rows atomically.
+     * Private object-store blobs require a separate storage cleanup process. */
     @DeleteMapping("/{eventId}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteEvent(@PathVariable UUID eventId) {
-        changed(jdbc.update("DELETE FROM starcloset_event_draft WHERE id=?",eventId));
+    public ResponseEntity<Void> deleteEvent(@PathVariable UUID eventId,@RequestParam int expectedItemCount) {
+        transaction.executeWithoutResult(status->{
+            var event=jdbc.query("SELECT id FROM starcloset_event_draft WHERE id=? FOR UPDATE",
+                (rs,n)->rs.getObject(1,UUID.class),eventId);
+            if(event.isEmpty())throw notFound();
+            var items=jdbc.query("SELECT id FROM starcloset_item_draft WHERE event_id=? ORDER BY id FOR UPDATE",
+                (rs,n)->rs.getObject(1,UUID.class),eventId);
+            Long published=jdbc.queryForObject("SELECT count(*) FROM starcloset_published_item WHERE event_id=?",Long.class,eventId);
+            requireDiscardable(expectedItemCount,items.size(),published==null?1:published);
+            // Retire linked discoveries through the existing rejection lifecycle.
+            jdbc.query("SELECT candidate_key FROM starcloset_ingestion.candidate WHERE catalog_event_id=? ORDER BY candidate_key FOR UPDATE",
+                (rs,n)->rs.getString(1),eventId);
+            jdbc.update("""
+                DELETE FROM starcloset_ingestion.event_research_state r
+                USING starcloset_ingestion.candidate c
+                WHERE r.candidate_key=c.candidate_key AND c.catalog_event_id=?
+                """,eventId);
+            jdbc.update("""
+                UPDATE starcloset_ingestion.candidate SET catalog_event_id=NULL,review_status='REJECTED',reviewed_at=now()
+                WHERE catalog_event_id=?
+                """,eventId);
+            changed(jdbc.update("DELETE FROM starcloset_event_draft WHERE id=?",eventId));
+        });
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    static void requireDiscardable(int expected,int actual,long published){
+        if(expected<0||expected!=actual)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Event items changed. Refresh the draft and confirm deletion again.");
+        if(published!=0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"This event contains published items. Unpublish them before deleting the event draft.");
     }
 
     private static String normalizedField(String value) { return value==null?"":value.strip(); }
