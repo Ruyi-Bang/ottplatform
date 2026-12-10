@@ -1,0 +1,90 @@
+-- Test-only database. The fixture contains no real credentials.
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM ruyibang_config.environment_variable)<>2 THEN
+        RAISE EXCEPTION 'Migration modified existing rows';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.views WHERE table_schema='ruyibang_config'
+        AND table_name='ottplatform_environment_write' AND check_option='LOCAL' AND is_updatable='YES') THEN
+        RAISE EXCEPTION 'Restricted view lost its local check option';
+    END IF;
+END $$;
+SET ROLE ruyibang_config_ott_runtime;
+DO $$
+DECLARE k text;
+BEGIN
+    IF (SELECT count(variable_name) FROM ruyibang_config.ottplatform_environment_write)<>1 THEN
+        RAISE EXCEPTION 'Unexpected visible configuration';
+    END IF;
+    FOREACH k IN ARRAY ARRAY['AI_BRAVE_LOCAL_DAILY_LIMIT','AI_BRAVE_LOCAL_MONTHLY_LIMIT','AI_GEMINI_LOCAL_DAILY_LIMIT','AI_GEMINI_LOCAL_MONTHLY_LIMIT','AI_GROQ_LOCAL_DAILY_LIMIT','AI_GROQ_LOCAL_MONTHLY_LIMIT','AI_OPENROUTER_LOCAL_DAILY_LIMIT','AI_OPENROUTER_LOCAL_MONTHLY_LIMIT','AI_CLOUDFLARE_LOCAL_DAILY_LIMIT','AI_CLOUDFLARE_LOCAL_MONTHLY_LIMIT']
+    LOOP
+        INSERT INTO ruyibang_config.ottplatform_environment_write(service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at)
+        VALUES ('OTTPLATFORM',k,1,decode('00','hex'),decode('00','hex'),now());
+    END LOOP;
+    UPDATE ruyibang_config.ottplatform_environment_write SET encrypted_value=decode('03','hex'),updated_at=now()
+        WHERE service_name='OTTPLATFORM' AND variable_name='AI_BRAVE_LOCAL_DAILY_LIMIT';
+    FOREACH k IN ARRAY ARRAY['AI_SERVICE_ENABLED','AI_BRAVE_DAILY_LIMIT','AI_BRAVE_NO_OVERAGE_VERIFIED','AI_OPENAI_LOCAL_DAILY_LIMIT']
+    LOOP
+        BEGIN
+            INSERT INTO ruyibang_config.ottplatform_environment_write(service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at)
+            VALUES ('OTTPLATFORM',k,1,decode('00','hex'),decode('00','hex'),now());
+            RAISE EXCEPTION 'Protected key accepted: %',k;
+        EXCEPTION WHEN with_check_option_violation THEN NULL;
+        END;
+    END LOOP;
+    BEGIN
+        INSERT INTO ruyibang_config.ottplatform_environment_write(service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at)
+        VALUES ('TOKEN_SERVICE','AI_BRAVE_LOCAL_DAILY_LIMIT',1,decode('00','hex'),decode('00','hex'),now());
+        RAISE EXCEPTION 'Cross-service write accepted';
+    EXCEPTION WHEN with_check_option_violation THEN NULL;
+    END;
+    BEGIN
+        PERFORM encrypted_value FROM ruyibang_config.ottplatform_environment_write;
+        RAISE EXCEPTION 'Ciphertext column readable';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        PERFORM variable_name FROM ruyibang_config.environment_variable;
+        RAISE EXCEPTION 'Base table readable';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+RESET ROLE;
+GRANT SELECT, INSERT, UPDATE ON starcloset_retailer_click_daily TO analytics_fixture_app;
+SET ROLE analytics_fixture_app;
+INSERT INTO starcloset_retailer_click_daily VALUES (CURRENT_DATE,'test brand','EXACT',1);
+INSERT INTO starcloset_retailer_click_daily VALUES (CURRENT_DATE,'test brand','EXACT',1)
+ON CONFLICT(day,brand,match_type) DO UPDATE SET clicks=starcloset_retailer_click_daily.clicks+1;
+DO $$
+BEGIN
+    IF (SELECT sum(clicks) FROM starcloset_retailer_click_daily)<>2 THEN
+        RAISE EXCEPTION 'Aggregate upsert failed';
+    END IF;
+    BEGIN
+        INSERT INTO starcloset_retailer_click_daily VALUES (CURRENT_DATE,'test','UNKNOWN',1);
+        RAISE EXCEPTION 'Invalid match type accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO starcloset_retailer_click_daily VALUES (CURRENT_DATE,'test','SIMILAR',-1);
+        RAISE EXCEPTION 'Negative count accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        DELETE FROM starcloset_retailer_click_daily;
+        RAISE EXCEPTION 'Application has deletion access';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+RESET ROLE;
+-- Test retention as fixture owner, not the application role.
+INSERT INTO starcloset_retailer_click_daily VALUES
+((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-90,'expired','EXACT',1),
+((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-89,'retained','EXACT',1);
+DELETE FROM starcloset_retailer_click_daily WHERE day < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-89;
+DO $$ BEGIN
+    IF EXISTS(SELECT 1 FROM starcloset_retailer_click_daily WHERE brand='expired')
+      OR NOT EXISTS(SELECT 1 FROM starcloset_retailer_click_daily WHERE brand='retained') THEN
+        RAISE EXCEPTION 'Retention boundary incorrect';
+    END IF;
+END $$;
