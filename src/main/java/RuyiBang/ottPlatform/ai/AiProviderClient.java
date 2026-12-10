@@ -177,6 +177,20 @@ public class AiProviderClient {
         }catch(IllegalArgumentException ex){return Optional.empty();}
     }
 
+    /** Image discovery uses the existing verified Brave account and shared quota. */
+    public Optional<JsonNode> eventImages(Route route,String query) {
+        if(route.provider()!=Provider.BRAVE||route.capability()!=Capability.SEARCH||query==null||query.isBlank()||query.length()>350)return Optional.empty();
+        return tracked(route,observation->{
+            var uri=UriComponentsBuilder.fromUriString("https://api.search.brave.com/res/v1/images/search")
+                .queryParam("q","{query}").queryParam("count",12).queryParam("safesearch","strict")
+                .encode().buildAndExpand(query).toUri();
+            HttpHeaders headers=new HttpHeaders();
+            headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+            headers.set("X-Subscription-Token",orchestration.credential(route.provider()));
+            return Optional.ofNullable(client.exchange(uri,HttpMethod.GET,new HttpEntity<Void>(headers),JsonNode.class).getBody());
+        });
+    }
+
     public Optional<Map<?,?>> search(Route route,String query) {
         if(route.provider()!=Provider.BRAVE || route.capability()!=Capability.SEARCH || query==null ||
             query.isBlank() || query.length()>1500) return Optional.empty();
