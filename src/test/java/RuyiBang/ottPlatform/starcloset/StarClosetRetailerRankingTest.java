@@ -8,6 +8,19 @@ class StarClosetRetailerRankingTest {
     private static final Set<String> ALLOWED=Set.of("example.com");
     private static Map<String,String> row(String title,String path){return Map.of("title",title,"url","https://example.com/"+path);}
     private static Map<String,Object> body(List<Map<String,String>> rows){return Map.of("web",Map.of("results",rows));}
+    @Test void expectedRetailerAvailabilityErrorsKeepTheirHttpStatusAndMessage(){
+        var controller=new StarClosetRetailerDiscoveryController(null,null,null,"example.com");
+        for(var status:List.of(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
+                org.springframework.http.HttpStatus.BAD_GATEWAY,
+                org.springframework.http.HttpStatus.BAD_REQUEST)){
+            var response=controller.handleRetailerStatus(new org.springframework.web.server.ResponseStatusException(
+                    status,"Retailer lookup unavailable."));
+            assertEquals(status,response.getStatusCode());
+            assertEquals(Map.of("message","Retailer lookup unavailable."),response.getBody());
+            assertEquals("no-store",response.getHeaders().getCacheControl());
+        }
+    }
     @Test void ranksAllFifteenBeforeSelectingFive(){
         List<Map<String,String>> results=new ArrayList<>();
         for(int i=0;i<10;i++)results.add(row("Generic accessories","product-"+i));
