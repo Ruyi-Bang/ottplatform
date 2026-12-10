@@ -88,3 +88,20 @@ DO $$ BEGIN
         RAISE EXCEPTION 'Retention boundary incorrect';
     END IF;
 END $$;
+
+-- Check the monthly testing reservation upsert and hard $5 ceiling on synthetic rows.
+INSERT INTO starcloset_ai_test_budget VALUES ('2026-01-01',490);
+INSERT INTO starcloset_ai_test_budget VALUES ('2026-01-01',10)
+ON CONFLICT(month_start) DO UPDATE SET reserved_cents=starcloset_ai_test_budget.reserved_cents+excluded.reserved_cents
+WHERE starcloset_ai_test_budget.reserved_cents<=490;
+INSERT INTO starcloset_ai_test_budget VALUES ('2026-01-01',1)
+ON CONFLICT(month_start) DO UPDATE SET reserved_cents=starcloset_ai_test_budget.reserved_cents+excluded.reserved_cents
+WHERE starcloset_ai_test_budget.reserved_cents<=499;
+DO $$ BEGIN
+    IF (SELECT reserved_cents FROM starcloset_ai_test_budget WHERE month_start='2026-01-01')<>500 THEN RAISE EXCEPTION 'Budget ceiling incorrect'; END IF;
+    BEGIN
+        INSERT INTO starcloset_ai_test_budget VALUES ('2026-02-01',501);
+        RAISE EXCEPTION 'Excess budget accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
