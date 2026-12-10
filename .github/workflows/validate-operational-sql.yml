@@ -48,3 +48,6 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/starcloset-ai-test-budget.sql
       - name: Validate restrictions, aggregate writes and retention boundary
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-tests/operational-assertions.sql
+
+      - name: Validate actual retailer report query
+        run: python3 scripts/sql-tests/verify-retailer-report.py
