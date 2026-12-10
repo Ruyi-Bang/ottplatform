@@ -1,0 +1,45 @@
+name: Validate operational SQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/sql/starcloset-local-allowance-write-view.sql'
+      - 'docs/sql/starcloset-retailer-clicks.sql'
+      - 'scripts/sql-tests/**'
+      - '.github/workflows/validate-operational-sql.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: fixture
+      PGPASSWORD: fixture-only
+      PGDATABASE: fixture
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations to synthetic database
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f scripts/sql-tests/operational-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/starcloset-local-allowance-write-view.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/starcloset-retailer-clicks.sql
+      - name: Validate restrictions, aggregate writes and retention boundary
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-tests/operational-assertions.sql
