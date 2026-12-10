@@ -66,7 +66,7 @@ class StarClosetConfigurationTest {
             for(String invalid:new String[]{"-1","1.5","01","1e4","9999999999","abc"})
                 assertFalse(StarClosetConfigurationController.validValue(name,invalid));
         }
-        for(String protectedName:new String[]{"AI_BRAVE_DAILY_LIMIT","AI_BRAVE_NO_OVERAGE_VERIFIED","AI_BRAVE_ENABLED","AI_BRAVE_VERIFIED_UNTIL","AI_PAID_TEST_ENABLED","AI_OPENAI_TEST_COST_VERIFIED","AI_OPENAI_TEST_MAX_REQUEST_CENTS","AI_SERVICE_ENABLED"})
+        for(String protectedName:new String[]{"AI_BRAVE_DAILY_LIMIT","AI_BRAVE_NO_OVERAGE_VERIFIED","AI_BRAVE_ENABLED","AI_BRAVE_VERIFIED_UNTIL","AI_PAID_TEST_ENABLED","AI_PAID_RESEARCH_ENABLED","AI_OPENAI_TEST_COST_VERIFIED","AI_OPENAI_TEST_MAX_REQUEST_CENTS","AI_SERVICE_ENABLED"})
             assertFalse(StarClosetConfigurationController.validValue(protectedName,"100"));
     }
 }

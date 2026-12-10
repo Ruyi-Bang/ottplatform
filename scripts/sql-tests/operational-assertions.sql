@@ -23,7 +23,7 @@ BEGIN
     END LOOP;
     UPDATE ruyibang_config.ottplatform_environment_write SET encrypted_value=decode('03','hex'),updated_at=now()
         WHERE service_name='OTTPLATFORM' AND variable_name='AI_BRAVE_LOCAL_DAILY_LIMIT';
-    FOREACH k IN ARRAY ARRAY['AI_SERVICE_ENABLED','AI_BRAVE_DAILY_LIMIT','AI_BRAVE_NO_OVERAGE_VERIFIED','AI_PAID_TEST_ENABLED','AI_OPENAI_TEST_COST_VERIFIED','AI_OPENAI_TEST_MAX_REQUEST_CENTS']
+    FOREACH k IN ARRAY ARRAY['AI_SERVICE_ENABLED','AI_BRAVE_DAILY_LIMIT','AI_BRAVE_NO_OVERAGE_VERIFIED','AI_PAID_TEST_ENABLED','AI_PAID_RESEARCH_ENABLED','AI_OPENAI_TEST_COST_VERIFIED','AI_OPENAI_TEST_MAX_REQUEST_CENTS']
     LOOP
         BEGIN
             INSERT INTO ruyibang_config.ottplatform_environment_write(service_name,variable_name,encryption_version,nonce,encrypted_value,updated_at)
