@@ -24,4 +24,22 @@ class StarClosetConfigurationTest {
     @Test void changeObjectDoesNotPrintValue(){
         assertFalse(new StarClosetConfigurationController.Change("TMDB_AUTH_TOKEN","synthetic-secret",null,true).toString().contains("synthetic-secret"));
     }
+    @Test void extendedConfigurationValidationRejectsInvalidValuesAndProtectedDestinations(){
+        assertTrue(StarClosetConfigurationController.validValue("TMDB_URL","https://api.themoviedb.org/3/"));
+        assertFalse(StarClosetConfigurationController.validValue("TMDB_URL","https://example.invalid/"));
+        assertTrue(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS","500"));
+        assertFalse(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS","9999999"));
+        assertTrue(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE","0.2"));
+        assertFalse(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE","2.1"));
+        assertTrue(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM","true"));
+        assertFalse(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_STREAM","yes"));
+        assertTrue(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","gpt-5-chat-latest"));
+        assertFalse(StarClosetConfigurationController.validValue("SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL","bad model"));
+        assertTrue(StarClosetConfigurationController.validValue("STARCLOSET_STORAGE_BUCKET","starcloset-media"));
+        assertFalse(StarClosetConfigurationController.validValue("STARCLOSET_STORAGE_BUCKET","127.0.0.1"));
+        assertTrue(StarClosetConfigurationController.validValue("STARCLOSET_STORAGE_REGION","auto"));
+        assertFalse(StarClosetConfigurationController.validValue("STARCLOSET_STORAGE_ACCESS_KEY","bad key"));
+        for(String name:new String[]{"STARCLOSET_STORAGE_ENDPOINT","STARCLOSET_STORAGE_ENABLED","STARCLOSET_STORAGE_BACKFILL","STAR_CLOSET_STATIC_DEPLOY_HOOK_URL","SECURITY_TOKEN_SECRET"})
+            assertFalse(StarClosetConfigurationController.validValue(name,"synthetic-fixture"));
+    }
 }
