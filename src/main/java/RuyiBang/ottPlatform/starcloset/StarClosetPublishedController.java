@@ -244,8 +244,8 @@ public class StarClosetPublishedController {
               UNION ALL SELECT 'event',p.event_name,p.celebrity,p.event_id,NULL::uuid FROM starcloset_published_item p
               UNION ALL SELECT 'item',p.item_name,p.celebrity,p.event_id,p.id FROM starcloset_published_item p
               UNION ALL SELECT 'brand',p.brand,NULL,NULL::uuid,NULL::uuid FROM starcloset_published_item p
-              UNION ALL SELECT 'category',p.category,NULL,NULL::uuid,NULL::uuid FROM starcloset_published_item p
-              UNION ALL SELECT 'retailer',substring(i.retailer_url from '^https://([^/?#:@]+)'),NULL,NULL::uuid,NULL::uuid
+              UNION ALL SELECT 'category',p.category,p.celebrity,p.event_id,p.id FROM starcloset_published_item p
+              UNION ALL SELECT 'retailer',substring(i.retailer_url from '^https://([^/?#:@]+)'),p.celebrity,p.event_id,p.id
                 FROM starcloset_published_item p JOIN starcloset_item_draft i ON i.id=p.id
                 WHERE i.match_type IN ('EXACT','SIMILAR')
             ), matches AS (
