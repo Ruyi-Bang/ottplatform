@@ -5,6 +5,7 @@ on:
     paths:
       - 'docs/sql/starcloset-local-allowance-write-view.sql'
       - 'docs/sql/starcloset-retailer-clicks.sql'
+      - 'docs/sql/starcloset-ai-test-budget.sql'
       - 'scripts/sql-tests/**'
       - '.github/workflows/validate-operational-sql.yml'
   workflow_dispatch:
@@ -41,5 +42,6 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f scripts/sql-tests/operational-fixture.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/starcloset-local-allowance-write-view.sql
           psql -X -v ON_ERROR_STOP=1 -f docs/sql/starcloset-retailer-clicks.sql
+          psql -X -v ON_ERROR_STOP=1 -f docs/sql/starcloset-ai-test-budget.sql
       - name: Validate restrictions, aggregate writes and retention boundary
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-tests/operational-assertions.sql
