@@ -5,7 +5,8 @@ import subprocess
 
 source = Path("src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetPublishedController.java").read_text()
 query = re.search(r'return jdbc\.query\("""(\s*WITH hits AS .*?)"""', source, re.S).group(1)
-assert query.count("?") == 4
+placeholder = r"'(?:''|[^'])*'|\?"
+assert sum(m.group() == "?" for m in re.finditer(placeholder, query)) == 4
 fixture = """
 BEGIN;
 CREATE TEMP TABLE starcloset_published_item(id uuid,event_id uuid,celebrity text,event_name text,item_name text,brand text,category text);
@@ -18,7 +19,7 @@ INSERT INTO starcloset_item_draft VALUES
 """
 def search(kind, term):
     args = iter([kind,kind,term,term])
-    sql = re.sub(r'\?',lambda _: "'" + next(args).replace("'","''") + "'",query)
+    sql = re.sub(placeholder,lambda m: "'" + next(args).replace("'","''") + "'" if m.group()=="?" else m.group(),query)
     output = subprocess.check_output(["psql","-X","-q","-A","-t","-v","ON_ERROR_STOP=1","-c",fixture+sql+"; ROLLBACK;"],text=True)
     return [line.split("|") for line in output.splitlines() if "|" in line]
 
