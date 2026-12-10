@@ -8,6 +8,7 @@ on:
       - 'docs/sql/starcloset-retailer-retention.sql'
       - 'docs/sql/starcloset-ai-test-budget.sql'
       - 'scripts/sql-tests/**'
+      - 'src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetPublishedController.java'
       - 'src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetRetailerAnalyticsController.java'
       - '.github/workflows/validate-operational-sql.yml'
   workflow_dispatch:
@@ -51,3 +52,6 @@ jobs:
 
       - name: Validate actual retailer report query
         run: python3 scripts/sql-tests/verify-retailer-report.py
+
+      - name: Validate actual entity search query
+        run: python3 scripts/sql-tests/verify-entity-search.py
