@@ -63,4 +63,31 @@ class StarClosetSearchPerformanceTest {
         var bad=json.readTree("{\"inspectionResult\":{\"indexStatusResult\":{\"verdict\":true}}}");
         assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parseInspection(bad,"/catalog",checked));
     }
+
+    @Test void breakdownKeepsReportedRowsAndDoesNotInventTotals() throws Exception{
+        var response=json.readTree("""
+            {"rows":[{"keys":["celebrity fashion"],"clicks":3,"impressions":20,"position":4.5},{"keys":["style archive"],"clicks":0,"impressions":2,"position":11}]}
+            """);
+        var report=StarClosetSearchPerformanceController.parseBreakdown(response,"query",start,end,checked);
+        assertEquals("AVAILABLE",report.status());
+        assertEquals("query",report.dimension());
+        assertEquals(2,report.rows().size());
+        assertEquals("celebrity fashion",report.rows().getFirst().key());
+        assertEquals(.15,report.rows().getFirst().ctr(),.00001);
+        assertEquals("NO_DATA",StarClosetSearchPerformanceController.parseBreakdown(json.readTree("{}"),"page",start,end,checked).status());
+    }
+    @Test void breakdownRejectsUnexpectedDimensionsAndInvalidMetrics() throws Exception{
+        assertTrue(StarClosetSearchPerformanceController.validDimension("page"));
+        assertTrue(StarClosetSearchPerformanceController.validDimension("query"));
+        assertFalse(StarClosetSearchPerformanceController.validDimension("date"));
+        assertFalse(StarClosetSearchPerformanceController.validDimension(null));
+        var bad=json.readTree("""
+            {"rows":[{"keys":["example"],"clicks":4,"impressions":3,"position":2}]}
+            """);
+        assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parseBreakdown(bad,"query",start,end,checked));
+        var duplicate=json.readTree("""
+            {"rows":[{"keys":["example"],"clicks":1,"impressions":3,"position":2},{"keys":["example"],"clicks":1,"impressions":3,"position":2}]}
+            """);
+        assertThrows(IllegalArgumentException.class,()->StarClosetSearchPerformanceController.parseBreakdown(duplicate,"query",start,end,checked));
+    }
 }
