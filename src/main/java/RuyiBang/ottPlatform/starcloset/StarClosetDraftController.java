@@ -62,7 +62,7 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true);
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true);
     }
 
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -744,6 +744,49 @@ public class StarClosetDraftController {
             jdbc.update("""
                 UPDATE starcloset_published_item p SET category=i.category,item_name=i.item_name,
                   brand=i.brand,color=i.color
+                FROM starcloset_item_draft i WHERE p.id=i.id AND i.id=?
+                """,itemId);
+        });
+    }
+
+    /** One atomic edit for item identity, editorial copy and reviewed retailer link.
+     *  Existing publication visibility is preserved; legacy clients remain supported. */
+    public record CombinedItemEdit(@NotNull Category category,@NotBlank @Size(max=150) String itemName,
+        @Size(max=100) String brand,@Size(max=100) String color,@Size(max=500) String notes,
+        @Size(max=2048) String retailerUrl,MatchType matchType,boolean matchConfirmed) {}
+
+    @PatchMapping("/items/{itemId}/details")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void editCombined(@PathVariable UUID itemId,@Valid @RequestBody CombinedItemEdit request) {
+        final String link=normalizedField(request.retailerUrl()).isEmpty()?null:validateHttps(request.retailerUrl().strip()).toASCIIString();
+        if(link!=null&&request.matchType()==null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Choose a retailer match type");
+        final String type=link==null?null:request.matchType().name();
+        final String notes=normalizedField(request.notes());
+        final String description=notes.isEmpty()?request.itemName().strip():notes;
+        transaction.executeWithoutResult(status->{
+            var rows=jdbc.query("""
+                SELECT category,item_name,brand,color,retailer_url,match_type,match_evidence
+                FROM starcloset_item_draft WHERE id=? FOR UPDATE
+                """,(rs,n)->new String[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7)},itemId);
+            if(rows.isEmpty())throw notFound();
+            String[] old=rows.getFirst();
+            boolean changedIdentity=!old[0].equals(request.category().name())
+                || !normalizedField(old[1]).equals(normalizedField(request.itemName()))
+                || !normalizedField(old[2]).equals(normalizedField(request.brand()))
+                || !normalizedField(old[3]).equals(normalizedField(request.color()));
+            boolean matchChanged=changedIdentity||!java.util.Objects.equals(old[4],link)||!java.util.Objects.equals(old[5],type);
+            if(link!=null&&matchChanged&&!request.matchConfirmed())
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Confirm the retailer match for these item details");
+            String evidence=link==null?null:matchChanged?"Editor confirmed "+type.toLowerCase(java.util.Locale.ROOT)+" retailer match in the combined item form.":old[6];
+            changed(jdbc.update("""
+                UPDATE starcloset_item_draft SET category=?,item_name=?,brand=?,color=?,notes=?,
+                  retailer_url=?,match_type=?,match_evidence=?,public_description=? WHERE id=?
+                """,request.category().name(),request.itemName().strip(),request.brand(),request.color(),notes,
+                link,type,evidence,description,itemId));
+            jdbc.update("""
+                UPDATE starcloset_published_item p SET category=i.category,item_name=i.item_name,
+                  brand=i.brand,color=i.color,description=i.public_description
                 FROM starcloset_item_draft i WHERE p.id=i.id AND i.id=?
                 """,itemId);
         });
