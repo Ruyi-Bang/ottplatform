@@ -327,7 +327,7 @@ public class StarClosetPublishedController {
     private static final String PUBLIC_EVENT_GROUPS = """
         WITH events AS (
             SELECT p.event_id,min(p.event_name) AS event_name,max(p.event_date) AS event_date,
-              count(*) AS item_count,(array_agg(p.id ORDER BY p.published_at DESC,p.id DESC))[1] AS cover_id,
+              count(*) AS item_count,bool_or((to_jsonb(e)->>'look_variant') IS NOT NULL) AS is_variant,(array_agg(p.id ORDER BY p.published_at DESC,p.id DESC))[1] AS cover_id,
               CASE WHEN bool_or(c.public_approved) THEN p.event_id ELSE NULL END AS cover_event_id,
               (array_agg(p.brand ORDER BY p.id) FILTER (WHERE p.category='APPAREL' AND p.brand IS NOT NULL
                   AND lower(btrim(p.brand)) NOT IN ('','unknown','unbranded','n/a')))[1] AS primary_brand
@@ -342,7 +342,7 @@ public class StarClosetPublishedController {
             FROM events
         ), public_events AS (
             SELECT bases.*, base_slug
-                ||CASE WHEN count(*) OVER (PARTITION BY base_slug)>1 THEN '--'||event_id::text ELSE '' END AS stable_slug
+                ||CASE WHEN is_variant OR count(*) FILTER (WHERE NOT is_variant) OVER (PARTITION BY base_slug)>1 THEN '--'||event_id::text ELSE '' END AS stable_slug
             FROM bases
         ), named_events AS (
             SELECT public_events.*,stable_slug||coalesce('/brand/'||brand_slug,'') AS slug FROM public_events

@@ -62,7 +62,31 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true);
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true,"relatedLooks",true,"separateOutfits",separateOutfitsAvailable());
+    }
+
+    // Keep this capability false until the additive look column and replacement index are installed.
+    private boolean separateOutfitsAvailable() {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM information_schema.columns
+              WHERE table_schema='public' AND table_name='starcloset_event_draft' AND column_name='look_variant')
+              AND to_regclass('public.starcloset_event_primary_identity_unique') IS NOT NULL
+              AND to_regclass('public.starcloset_event_identity_unique') IS NULL
+            """,Boolean.class));
+    }
+
+    @GetMapping("/{eventId}/related-looks")
+    public List<DraftSummary> relatedLooks(@PathVariable UUID eventId,
+            @RequestParam(defaultValue="0") int page) {
+        if(page<0||page>10000)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid page");
+        return jdbc.query("""
+            SELECT e.*, (SELECT count(*) FROM starcloset_item_draft i WHERE i.event_id=e.id) AS item_count
+            FROM starcloset_event_draft e JOIN starcloset_event_draft anchor ON anchor.id=?
+            WHERE e.event_date=anchor.event_date
+              AND lower(btrim(regexp_replace(e.event_name,'[[:space:]]+',' ','g')))
+                =lower(btrim(regexp_replace(anchor.event_name,'[[:space:]]+',' ','g')))
+            ORDER BY e.celebrity,e.created_at,e.id LIMIT 20 OFFSET ?
+            """,(rs,n)->summary(rs),eventId,(long)page*20);
     }
 
     @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -70,7 +94,10 @@ public class StarClosetDraftController {
     public DraftDetail create(@Valid @RequestPart("request") ExtractRequest request,
             @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId,
              @RequestParam(required=false) UUID eventId,@RequestParam(defaultValue="UNCLASSIFIED") EventType eventType,
-             @RequestParam(required=false) String ingestionCandidateKey,@RequestParam(defaultValue="false") boolean metadataOnly) {
+             @RequestParam(required=false) String ingestionCandidateKey,@RequestParam(defaultValue="false") boolean metadataOnly,
+             @RequestParam(defaultValue="false") boolean newOutfit,@RequestParam(required=false) UUID relatedEventId) {
+        if(newOutfit&&(eventId!=null||relatedEventId==null))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Choose an existing occasion for a separate outfit");
+        if(newOutfit&&!separateOutfitsAvailable())throw new ResponseStatusException(HttpStatus.CONFLICT,"Separate outfits are awaiting the catalog database upgrade. No changes were saved.");
         if(ingestionCandidateKey!=null&&!ingestionCandidateKey.matches("[a-f0-9]{64}"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid ingestion candidate");
         String sourceUrl=normalizeSourceUrl(request.sourceUrl());
@@ -108,7 +135,19 @@ public class StarClosetDraftController {
                 }
                 if(eventId==null){
                     CelebrityIdentity celebrity=resolveCelebrity(celebrityId,request.celebrity());
-                    int inserted=jdbc.update("""
+                    if(relatedEventId!=null){
+                        var occasion=jdbc.query("SELECT event_name,event_date,event_type FROM starcloset_event_draft WHERE id=? FOR SHARE",
+                            (rs,n)->new Object[]{rs.getString(1),rs.getObject(2,LocalDate.class),rs.getString(3)},relatedEventId);
+                        if(occasion.isEmpty())throw notFound();
+                        var anchor=occasion.getFirst();
+                        if(!request.event().strip().equals(anchor[0])||!request.eventDate().equals(anchor[1])||!eventType.name().equals(anchor[2]))
+                            throw new ResponseStatusException(HttpStatus.CONFLICT,"The occasion has changed. Reopen it before adding an outfit.");
+                    }
+                    int inserted=newOutfit?jdbc.update("""
+                        INSERT INTO starcloset_event_draft(id,celebrity_id,celebrity,event_name,event_date,source_url,photo_credit,media_rights,event_type,look_variant)
+                        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                        """,targetId,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),sourceUrl,
+                        request.photoCredit(),request.mediaRights(),eventType.name(),targetId):jdbc.update("""
                         INSERT INTO starcloset_event_draft(id,celebrity_id,celebrity,event_name,event_date,source_url,photo_credit,media_rights,event_type)
                         VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                         """, targetId,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),sourceUrl,
@@ -117,7 +156,7 @@ public class StarClosetDraftController {
                     storeCover(targetId,coverPreview,coverThumbnail);
                     // A new most-recent event restores automatic date-based cover selection.
                     // Historical uploads never displace a more recent event or manual preference.
-                    jdbc.update("""
+                    if(!newOutfit)jdbc.update("""
                         UPDATE starcloset_celebrity m SET preferred_cover_event_id=NULL
                         WHERE m.id=? AND m.preferred_cover_event_id IS NOT NULL
                           AND NOT EXISTS (
@@ -168,6 +207,12 @@ public class StarClosetDraftController {
         } finally { slots.release(); }
     }
 
+
+    // Retain the pre-existing Java call signature for regression fixtures and callers.
+    public DraftDetail create(ExtractRequest request,MultipartFile photo,UUID celebrityId,UUID eventId,
+            EventType eventType,String ingestionCandidateKey,boolean metadataOnly) {
+        return create(request,photo,celebrityId,eventId,eventType,ingestionCandidateKey,metadataOnly,false,null);
+    }
 
     private static boolean metadataMode(ItemSelection item,boolean legacyDefault) {
         return item.metadataOnly()==null?legacyDefault:item.metadataOnly();
