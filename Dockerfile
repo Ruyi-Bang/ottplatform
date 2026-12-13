@@ -32,6 +32,9 @@ VOLUME ["/data"]
 COPY --from=build /app/build/libs/*-SNAPSHOT.jar /app/app.jar
 
 ENV SPRING_PROFILES_ACTIVE=render
-ENV JAVA_OPTS="-Xms256m -Xmx512m"
+# Render free instances have a 512 MiB total memory budget, not a 512 MiB heap.
+# Reserve headroom for native memory, class metadata, threads and image processing.
+# Larger instances can override JAVA_OPTS without rebuilding this image.
+ENV JAVA_OPTS="-Xms128m -Xmx256m -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:MaxDirectMemorySize=64m -XX:+ExitOnOutOfMemoryError"
 USER appuser
-CMD ["sh","-c","java $JAVA_OPTS -Dserver.port=${PORT} -jar /app/app.jar"]
+CMD ["sh","-c","exec java $JAVA_OPTS -Dserver.port=${PORT:-8081} -jar /app/app.jar"]
