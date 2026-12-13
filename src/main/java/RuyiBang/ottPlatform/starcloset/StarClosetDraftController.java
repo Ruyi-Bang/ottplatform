@@ -566,17 +566,17 @@ public class StarClosetDraftController {
 
     public record CelebrityEdit(@NotBlank @Size(max=150) String displayName) {}
     public record SocialProfileRequest(@NotBlank @Size(max=30) String platform,@NotBlank @Size(max=2048) String profile) {}
-    public record CelebritySocialProfile(String platform,String handle,String url,boolean verified) {}
+    public record CelebritySocialProfile(UUID id,String platform,String handle,String url,boolean verified) {}
 
     @GetMapping("/celebrities/{celebrityId}/social-profiles")
     public List<CelebritySocialProfile> celebritySocialProfiles(@PathVariable UUID celebrityId){
         celebrity(celebrityId);
         return jdbc.query("""
-            SELECT platform,handle,verified FROM public.starcloset_celebrity_social_handle
+            SELECT id,platform,handle,verified FROM public.starcloset_celebrity_social_handle
             WHERE celebrity_id=? ORDER BY platform,normalized_handle
-            """,(rs,n)->new CelebritySocialProfile(rs.getString(1),rs.getString(2),null,rs.getBoolean(3)),celebrityId)
+            """,(rs,n)->new CelebritySocialProfile(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),null,rs.getBoolean(4)),celebrityId)
             .stream().filter(p->StarClosetSocialProfiles.valid(p.platform(),p.handle()))
-            .map(p->new CelebritySocialProfile(p.platform(),p.handle(),StarClosetSocialProfiles.url(p.platform(),p.handle()),p.verified())).toList();
+            .map(p->new CelebritySocialProfile(p.id(),p.platform(),p.handle(),StarClosetSocialProfiles.url(p.platform(),p.handle()),p.verified())).toList();
     }
 
     @PostMapping("/celebrities/{celebrityId}/social-profiles")
@@ -596,6 +596,27 @@ public class StarClosetDraftController {
             if(owners.size()!=1||!celebrityId.equals(owners.getFirst()))throw new ResponseStatusException(HttpStatus.CONFLICT,"This social profile is already assigned to another celebrity.");
             return celebritySocialProfiles(celebrityId);
         });
+    }
+
+    @PutMapping("/celebrities/{celebrityId}/social-profiles/{profileId}")
+    public List<CelebritySocialProfile> updateCelebritySocialProfile(@PathVariable UUID celebrityId,@PathVariable UUID profileId,@Valid @RequestBody SocialProfileRequest request){
+        var profile=StarClosetSocialProfiles.parse(request.platform(),request.profile());
+        try{
+            return transaction.execute(status->{
+                if(jdbc.query("SELECT id FROM starcloset_celebrity WHERE id=? FOR UPDATE",(rs,n)->rs.getObject(1,UUID.class),celebrityId).isEmpty())throw notFound();
+                // Preserve verification and ingestion only if the account identity has not changed.
+                changed(jdbc.update("""
+                    UPDATE public.starcloset_celebrity_social_handle
+                    SET verified=CASE WHEN platform=? AND normalized_handle=lower(?) THEN verified ELSE false END,
+                        ingestion_enabled=CASE WHEN platform=? AND normalized_handle=lower(?) THEN ingestion_enabled ELSE false END,
+                        platform=?,handle=?,updated_at=now()
+                    WHERE id=? AND celebrity_id=?
+                    """,profile.platform(),profile.handle(),profile.platform(),profile.handle(),profile.platform(),profile.handle(),profileId,celebrityId));
+                return celebritySocialProfiles(celebrityId);
+            });
+        }catch(DuplicateKeyException ex){
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"That social account is already saved. Choose a different profile; no accounts were merged.");
+        }
     }
 
     @GetMapping("/celebrities/{celebrityId}")

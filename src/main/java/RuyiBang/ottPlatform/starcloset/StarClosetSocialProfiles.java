@@ -15,16 +15,20 @@ final class StarClosetSocialProfiles {
         if(platform==null||input==null)throw invalid();
         platform=platform.trim().toLowerCase(Locale.ROOT);
         if(!PLATFORMS.contains(platform))throw invalid();
-        String handle=input.trim();
-        if(handle.startsWith("https://")||handle.startsWith("http://")){
+        // Mobile share/copy commonly omits the scheme or adds whitespace and tracking parameters.
+        String handle=input.strip().replaceAll("^[\\u00a0\\u200b\\ufeff]+|[\\u00a0\\u200b\\ufeff]+$","").strip();
+        if(handle.startsWith("//"))handle="https:"+handle;
+        if(handle.matches("(?i)^[a-z0-9.-]+\\.[a-z]{2,}/.*"))handle="https://"+handle;
+        if(handle.regionMatches(true,0,"https://",0,8)||handle.regionMatches(true,0,"http://",0,7)){
             URI uri;
             try{uri=URI.create(handle);}catch(IllegalArgumentException ex){throw invalid();}
-            if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||uri.getPort()!=-1)throw invalid();
+            if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||uri.getPort()!=-1)throw invalid();
             String host=uri.getHost().toLowerCase(Locale.ROOT);
             String path=uri.getPath();
-            if(!allowedHost(platform,host)||path==null)throw invalid();
+            if(!allowedHost(platform,host))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"The link does not match the selected social media platform. Choose the correct platform or enter the @username.");
+            if(path==null)throw invalid();
             // Accept public account paths, not posts, videos or arbitrary redirects.
-            path=path.replaceFirst("/$","");
+            path=path.replaceFirst("/+$","");
             if(platform.equals("snapchat")){
                 if(!path.startsWith("/add/"))throw invalid();
                 handle=path.substring(5);
@@ -35,6 +39,7 @@ final class StarClosetSocialProfiles {
             }
         }
         if(handle.startsWith("@"))handle=handle.substring(1);
+        handle=handle.replaceFirst("/+$","");
         if(!valid(platform,handle))throw invalid();
         return new Profile(platform,handle,url(platform,handle));
     }
@@ -76,5 +81,5 @@ final class StarClosetSocialProfiles {
             default -> throw invalid();
         };
     }
-    private static ResponseStatusException invalid(){return new ResponseStatusException(HttpStatus.BAD_REQUEST,"Enter a valid public profile handle or HTTPS profile URL for the selected platform.");}
+    private static ResponseStatusException invalid(){return new ResponseStatusException(HttpStatus.BAD_REQUEST,"Enter the public @username or a profile URL (for example, instagram.com/username). Post, reel and share links are not account profiles.");}
 }
