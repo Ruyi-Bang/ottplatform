@@ -62,7 +62,7 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true,"relatedLooks",true,"separateOutfits",separateOutfitsAvailable());
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true,"relatedLooks",true,"separateOutfits",separateOutfitsAvailable(),"safeItemDelete",true);
     }
 
     // Keep this capability false until the additive look column and replacement index are installed.
@@ -1002,12 +1002,22 @@ public class StarClosetDraftController {
     @DeleteMapping("/items/{itemId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteItem(@PathVariable UUID itemId) {
-        List<String> keys=new ArrayList<>(jdbc.query(
-            "SELECT image_object_key,thumbnail_object_key FROM starcloset_item_draft WHERE id=?",
-            (rs,n)->java.util.stream.Stream.of(rs.getString(1),rs.getString(2))
-                .filter(java.util.Objects::nonNull).toList(),itemId)
-            .stream().flatMap(List::stream).toList());
-        changed(jdbc.update("DELETE FROM starcloset_item_draft WHERE id=?",itemId));
+        List<String> keys=new ArrayList<>();
+        transaction.executeWithoutResult(status -> {
+            // Publication takes the same item lock. Never silently cascade-delete a public item.
+            var rows=jdbc.query(
+                "SELECT image_object_key,thumbnail_object_key FROM starcloset_item_draft WHERE id=? FOR UPDATE",
+                (rs,n)->java.util.stream.Stream.of(rs.getString(1),rs.getString(2))
+                    .filter(java.util.Objects::nonNull).toList(),itemId);
+            if(rows.isEmpty())throw notFound();
+            boolean published=Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM starcloset_published_item WHERE id=?)",Boolean.class,itemId));
+            if(published)throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Unpublish this item before deleting its draft.");
+            keys.addAll(rows.getFirst());
+            changed(jdbc.update("DELETE FROM starcloset_item_draft WHERE id=?",itemId));
+        });
+        // Keep the event cover and reusable source photograph; only remove item-owned objects.
         keys.addAll(storage.listKeys("items/"+itemId+"/"));
         storage.deleteAll(keys);
     }
