@@ -35,6 +35,6 @@ ENV SPRING_PROFILES_ACTIVE=render
 # Render free instances have a 512 MiB total memory budget, not a 512 MiB heap.
 # Reserve headroom for native memory, class metadata, threads and image processing.
 # Larger instances can override JAVA_OPTS without rebuilding this image.
-ENV JAVA_OPTS="-Xms128m -Xmx256m -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:MaxDirectMemorySize=64m -XX:+ExitOnOutOfMemoryError"
+ENV JAVA_OPTS="-Xms96m -Xmx224m -Xss768k -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:MaxDirectMemorySize=48m -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35 -XX:+ExitOnOutOfMemoryError -Djava.awt.headless=true -Xlog:gc=info"
 USER appuser
 CMD ["sh","-c","exec java $JAVA_OPTS -Dserver.port=${PORT:-8081} -jar /app/app.jar"]

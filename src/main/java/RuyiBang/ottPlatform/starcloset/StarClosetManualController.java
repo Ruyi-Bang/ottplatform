@@ -14,17 +14,18 @@ import org.springframework.web.server.ResponseStatusException;
 import javax.imageio.ImageIO;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageWriteParam;
-import javax.imageio.stream.MemoryCacheImageOutputStream;
+import javax.imageio.stream.FileImageOutputStream;
 import javax.imageio.stream.ImageInputStream;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -252,8 +253,8 @@ public class StarClosetManualController {
                 }
                 try {
                     for (float quality : qualities) {
-                        byte[] bytes = encodeJpeg(output, quality);
-                        if (bytes.length <= maxBytes) return new EncodedJpeg(bytes, width, height);
+                        byte[] bytes = encodeJpeg(output, quality, maxBytes);
+                        if (bytes != null) return new EncodedJpeg(bytes, width, height);
                     }
                 } finally { if(!reuse)output.flush(); }
                 if (width == 1 && height == 1) break;
@@ -266,20 +267,26 @@ public class StarClosetManualController {
         throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Could not compress image within the required byte limit");
     }
 
-    private static byte[] encodeJpeg(BufferedImage source, float quality) throws IOException {
-        var writers = ImageIO.getImageWritersByFormatName("jpeg");
-        if (!writers.hasNext()) throw new IOException("JPEG encoder unavailable");
-        var writer = writers.next();
-        try (ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-             MemoryCacheImageOutputStream stream = new MemoryCacheImageOutputStream(buffer)) {
-            writer.setOutput(stream);
-            ImageWriteParam params = writer.getDefaultWriteParam();
-            params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-            params.setCompressionQuality(quality);
-            writer.write(null, new IIOImage(source, null, null), params);
-            stream.flush();
-            return buffer.toByteArray();
-        } finally { writer.dispose(); }
+    // JPEG retries can produce multi-megabyte encodings. Keep unsuccessful trials
+    // off the heap, and only allocate a byte array once the size limit is satisfied.
+    private static byte[] encodeJpeg(BufferedImage source, float quality, int maxBytes) throws IOException {
+        Path temporary = Files.createTempFile("starcloset-jpeg-", ".jpg");
+        try {
+            var writers = ImageIO.getImageWritersByFormatName("jpeg");
+            if (!writers.hasNext()) throw new IOException("JPEG encoder unavailable");
+            var writer = writers.next();
+            try (FileImageOutputStream stream = new FileImageOutputStream(temporary.toFile())) {
+                writer.setOutput(stream);
+                ImageWriteParam params = writer.getDefaultWriteParam();
+                params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                params.setCompressionQuality(quality);
+                writer.write(null, new IIOImage(source, null, null), params);
+            } finally { writer.dispose(); }
+            if (Files.size(temporary) > maxBytes) return null;
+            return Files.readAllBytes(temporary);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
     }
 
     static BufferedImage decodeImage(MultipartFile image) {

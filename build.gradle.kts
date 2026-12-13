@@ -60,6 +60,7 @@ tasks.register<JavaExec>("starClosetRegression") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("org.junit.platform.console.ConsoleLauncher")
     args("execute", "--fail-if-no-tests", "--details=tree", "--disable-ansi-colors")
+    args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetImageCompressionTest")
     args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetCatalogCacheRefreshTest")
     args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetRetailerRankingTest")
     args("--select-class=RuyiBang.ottPlatform.starcloset.StarClosetIngestionQualityTest")
