@@ -565,6 +565,38 @@ public class StarClosetDraftController {
     }
 
     public record CelebrityEdit(@NotBlank @Size(max=150) String displayName) {}
+    public record SocialProfileRequest(@NotBlank @Size(max=30) String platform,@NotBlank @Size(max=2048) String profile) {}
+    public record CelebritySocialProfile(String platform,String handle,String url,boolean verified) {}
+
+    @GetMapping("/celebrities/{celebrityId}/social-profiles")
+    public List<CelebritySocialProfile> celebritySocialProfiles(@PathVariable UUID celebrityId){
+        celebrity(celebrityId);
+        return jdbc.query("""
+            SELECT platform,handle,verified FROM public.starcloset_celebrity_social_handle
+            WHERE celebrity_id=? ORDER BY platform,normalized_handle
+            """,(rs,n)->new CelebritySocialProfile(rs.getString(1),rs.getString(2),null,rs.getBoolean(3)),celebrityId)
+            .stream().filter(p->StarClosetSocialProfiles.valid(p.platform(),p.handle()))
+            .map(p->new CelebritySocialProfile(p.platform(),p.handle(),StarClosetSocialProfiles.url(p.platform(),p.handle()),p.verified())).toList();
+    }
+
+    @PostMapping("/celebrities/{celebrityId}/social-profiles")
+    public List<CelebritySocialProfile> addCelebritySocialProfile(@PathVariable UUID celebrityId,@Valid @RequestBody SocialProfileRequest request){
+        var profile=StarClosetSocialProfiles.parse(request.platform(),request.profile());
+        return transaction.execute(status->{
+            // Serialize additions for the celebrity; never overwrite another person's account or ingestion settings.
+            if(jdbc.query("SELECT id FROM starcloset_celebrity WHERE id=? FOR UPDATE",(rs,n)->rs.getObject(1,UUID.class),celebrityId).isEmpty())throw notFound();
+            jdbc.update("""
+                INSERT INTO public.starcloset_celebrity_social_handle(celebrity_id,platform,handle,verified,ingestion_enabled)
+                VALUES (?,?,?,false,false) ON CONFLICT (platform,normalized_handle) DO NOTHING
+                """,celebrityId,profile.platform(),profile.handle());
+            var owners=jdbc.query("""
+                SELECT celebrity_id FROM public.starcloset_celebrity_social_handle
+                WHERE platform=? AND normalized_handle=lower(?)
+                """,(rs,n)->rs.getObject(1,UUID.class),profile.platform(),profile.handle());
+            if(owners.size()!=1||!celebrityId.equals(owners.getFirst()))throw new ResponseStatusException(HttpStatus.CONFLICT,"This social profile is already assigned to another celebrity.");
+            return celebritySocialProfiles(celebrityId);
+        });
+    }
 
     @GetMapping("/celebrities/{celebrityId}")
     public CelebrityGroup celebrity(@PathVariable UUID celebrityId) {

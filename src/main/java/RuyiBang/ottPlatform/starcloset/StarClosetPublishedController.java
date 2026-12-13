@@ -308,7 +308,9 @@ public class StarClosetPublishedController {
         return groups.getFirst();
     }
 
-    public record SocialHandle(String platform,String handle,boolean verified) {}
+    public record SocialHandle(String platform,String handle,boolean verified,String url) {
+        public SocialHandle(String platform,String handle,boolean verified){this(platform,handle,verified,null);}
+    }
 
     @GetMapping("/public/starcloset/catalog/celebrities/social-handles")
     @CrossOrigin(origins={"https://starcloset.online","https://www.starcloset.online","https://starcloset-gh9p.onrender.com"})
@@ -317,10 +319,11 @@ public class StarClosetPublishedController {
         CelebrityGroup group=celebrityProfile(name);
         return jdbc.query("""
             SELECT platform,handle,verified FROM public.starcloset_celebrity_social_handle
-            WHERE celebrity_id=? AND platform='instagram'
-              AND handle ~ '^[A-Za-z0-9_.]{1,30}$'
-            ORDER BY verified DESC,normalized_handle LIMIT 20
-            """,(rs,n)->new SocialHandle(rs.getString(1),rs.getString(2),rs.getBoolean(3)),group.celebrityId());
+            WHERE celebrity_id=?
+            ORDER BY verified DESC,platform,normalized_handle
+            """,(rs,n)->new SocialHandle(rs.getString(1),rs.getString(2),rs.getBoolean(3)),group.celebrityId())
+            .stream().filter(p->StarClosetSocialProfiles.valid(p.platform(),p.handle()))
+            .map(p->new SocialHandle(p.platform(),p.handle(),p.verified(),StarClosetSocialProfiles.url(p.platform(),p.handle()))).toList();
     }
 
     // Keep event slugs independent of mutable retailer matches. Include the date to distinguish recurring events.
