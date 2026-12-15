@@ -62,7 +62,7 @@ public class StarClosetDraftController {
 
     @GetMapping("/media-capabilities")
     public java.util.Map<String,Boolean> mediaCapabilities() {
-        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true,"relatedLooks",true,"separateOutfits",separateOutfitsAvailable(),"safeItemDelete",true);
+        return java.util.Map.of("metadataOnly",true,"inlineRetailerMatch",true,"mixedItemMedia",true,"duplicatePhotoReview",true,"localRetailerSuggestions",true,"combinedItemEdit",true,"relatedLooks",true,"separateOutfits",separateOutfitsAvailable(),"safeItemDelete",true,"separateIntakeCover",true);
     }
 
     // Keep this capability false until the additive look column and replacement index are installed.
@@ -95,7 +95,10 @@ public class StarClosetDraftController {
             @RequestPart("image") MultipartFile photo,@RequestParam(required=false) UUID celebrityId,
              @RequestParam(required=false) UUID eventId,@RequestParam(defaultValue="UNCLASSIFIED") EventType eventType,
              @RequestParam(required=false) String ingestionCandidateKey,@RequestParam(defaultValue="false") boolean metadataOnly,
-             @RequestParam(defaultValue="false") boolean newOutfit,@RequestParam(required=false) UUID relatedEventId) {
+             @RequestParam(defaultValue="false") boolean newOutfit,@RequestParam(required=false) UUID relatedEventId,
+             @RequestPart(value="eventCover",required=false) MultipartFile eventCover) {
+        if(eventCover!=null&&(eventId!=null||eventCover.isEmpty()||eventCover.getSize()>PREVIEW_MAX_BYTES))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid separate event cover preview");
         if(newOutfit&&(eventId!=null||relatedEventId==null))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Choose an existing occasion for a separate outfit");
         if(newOutfit&&!separateOutfitsAvailable())throw new ResponseStatusException(HttpStatus.CONFLICT,"Separate outfits are awaiting the catalog database upgrade. No changes were saved.");
         if(ingestionCandidateKey!=null&&!ingestionCandidateKey.matches("[a-f0-9]{64}"))
@@ -115,10 +118,17 @@ public class StarClosetDraftController {
             try {
                 // Additional items for an existing event do not replace its cover.
                 reusablePhoto=compressJpeg(source,2400,900*1024).bytes();
-                coverPreview=eventId==null?reusablePhoto:null;
-                coverThumbnail=eventId==null?compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes():null;
+                coverPreview=eventId==null&&eventCover==null?reusablePhoto:null;
+                coverThumbnail=eventId==null&&eventCover==null?compressJpeg(source,540,COVER_THUMBNAIL_MAX_BYTES).bytes():null;
                 extracted=prepareCroppedItems(request,source,metadataOnly);
             }finally{source.flush();}
+            // Decode the original cover only after releasing the item source image.
+            if(eventCover!=null){
+                BufferedImage original=decodeImage(eventCover);
+                try{coverPreview=compressJpeg(original,2400,900*1024).bytes();coverThumbnail=compressJpeg(original,540,COVER_THUMBNAIL_MAX_BYTES).bytes();}
+                finally{original.flush();}
+            }
+            final byte[] eventCoverPreview=coverPreview,eventCoverThumbnail=coverThumbnail;
             long processingMs=elapsedMs(processingStart),writeStart=System.nanoTime();
             UUID targetId = eventId==null?UUID.randomUUID():eventId;
              UUID photoId = UUID.randomUUID();
@@ -153,7 +163,7 @@ public class StarClosetDraftController {
                         """, targetId,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),sourceUrl,
                         request.photoCredit(),request.mediaRights(),eventType.name());
                     if(inserted==0)throw new ResponseStatusException(HttpStatus.CONFLICT,"An event with this name and date already exists for this celebrity. Select the existing event.");
-                    storeCover(targetId,coverPreview,coverThumbnail);
+                    storeCover(targetId,eventCoverPreview,eventCoverThumbnail);
                     // A new most-recent event restores automatic date-based cover selection.
                     // Historical uploads never displace a more recent event or manual preference.
                     if(!newOutfit)jdbc.update("""
@@ -207,6 +217,12 @@ public class StarClosetDraftController {
         } finally { slots.release(); }
     }
 
+
+    // Preserve the Java overloads used by existing regression fixtures and callers.
+    public DraftDetail create(ExtractRequest request,MultipartFile photo,UUID celebrityId,UUID eventId,
+            EventType eventType,String ingestionCandidateKey,boolean metadataOnly,boolean newOutfit,UUID relatedEventId){
+        return create(request,photo,celebrityId,eventId,eventType,ingestionCandidateKey,metadataOnly,newOutfit,relatedEventId,null);
+    }
 
     // Retain the pre-existing Java call signature for regression fixtures and callers.
     public DraftDetail create(ExtractRequest request,MultipartFile photo,UUID celebrityId,UUID eventId,
