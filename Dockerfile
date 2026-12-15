@@ -35,6 +35,10 @@ ENV SPRING_PROFILES_ACTIVE=render
 # Render free instances have a 512 MiB total memory budget, not a 512 MiB heap.
 # Reserve headroom for native memory, class metadata, threads and image processing.
 # Larger instances can override JAVA_OPTS without rebuilding this image.
-ENV JAVA_OPTS="-Xms96m -Xmx224m -Xss768k -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:MaxDirectMemorySize=48m -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35 -XX:+ExitOnOutOfMemoryError -Djava.awt.headless=true -Xlog:gc=info"
+# Bound native allocator arenas and JIT footprint in addition to the Java heap.
+# C1 compilation is sufficient for the small shared CPU; avoid large C2 compiler
+# allocations during bursts of image processing and static catalog refreshes.
+ENV MALLOC_ARENA_MAX=2
+ENV JAVA_OPTS="-Xms96m -Xmx208m -Xss768k -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=32m -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=30 -XX:+ExitOnOutOfMemoryError -Djava.awt.headless=true -Xlog:gc=info"
 USER appuser
 CMD ["sh","-c","exec java $JAVA_OPTS -Dserver.port=${PORT:-8081} -jar /app/app.jar"]
