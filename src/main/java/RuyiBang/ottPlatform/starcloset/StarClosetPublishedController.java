@@ -176,24 +176,28 @@ public class StarClosetPublishedController {
         )
         """;
 
-    public record CatalogRevision(String revision) {}
+    public record CatalogRevision(String revision, long celebrityCount) {}
 
     // Hash public output and public media versions only. No private draft or storage details are returned.
+    public ResponseEntity<CatalogRevision> catalogRevision() { return catalogRevision(null); }
+
     @GetMapping("/public/starcloset/catalog/revision")
-    public ResponseEntity<CatalogRevision> catalogRevision() {
-        String revision=jdbc.queryForObject("""
+    public ResponseEntity<CatalogRevision> catalogRevision(@RequestHeader(value="If-None-Match",required=false) String ifNoneMatch) {
+        CatalogRevision summary=jdbc.queryForObject("""
             SELECT md5(coalesce(string_agg(jsonb_build_array(
                 p.id,p.event_id,p.celebrity,p.event_name,p.event_date,p.category,p.item_name,p.brand,
                 p.color,p.description,p.source_url,p.image_width,p.image_height,p.published_at,
                 i.retailer_url,i.match_type,i.image_object_key,i.thumbnail_object_key,i.metadata_only,
                 m.id,m.display_name,m.normalized_name,m.preferred_cover_event_id,e.created_at,
                 c.public_approved,CASE WHEN c.public_approved THEN c.updated_at END
-            )::text,chr(10) ORDER BY p.id),'')) FROM public.starcloset_published_item p
+            )::text,chr(10) ORDER BY p.id),'')) AS revision,count(DISTINCT m.id) AS celebrity_count FROM public.starcloset_published_item p
             JOIN public.starcloset_item_draft i ON i.id=p.id
             JOIN public.starcloset_event_draft e ON e.id=p.event_id
             JOIN public.starcloset_celebrity m ON m.id=e.celebrity_id
             LEFT JOIN public.starcloset_event_cover c ON c.event_id=p.event_id
-            """,String.class);
+            """,(rs,n)->new CatalogRevision(rs.getString("revision"),rs.getLong("celebrity_count")));
+        if(summary==null)throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Catalog revision unavailable");
+        String revision=summary.revision();
         // Optional additive asset schema. Do not change the legacy revision until public assets exist.
         try{
             if(StarClosetDisplayThumbnailController.available(jdbc)){
@@ -201,7 +205,13 @@ public class StarClosetPublishedController {
                 if(assetRevision!=null)revision=jdbc.queryForObject("SELECT md5(?)",String.class,revision+":"+assetRevision);
             }
         }catch(org.springframework.dao.DataAccessException ignored){/* optional asset schema; keep legacy catalog available */}
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new CatalogRevision(revision));
+        // Revalidate against the database on every request. Never allow a CDN to serve a stale revision.
+        String etag="W/\""+revision+"\"";
+        var policy=CacheControl.noCache().mustRevalidate().cachePrivate();
+        if(ifNoneMatch!=null && java.util.Arrays.stream(ifNoneMatch.split(",")).map(String::strip)
+            .anyMatch(tag->tag.equals("*")||tag.equals(etag)||("W/"+tag).equals(etag)))
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED).cacheControl(policy).eTag(etag).build();
+        return ResponseEntity.ok().cacheControl(policy).eTag(etag).body(new CatalogRevision(revision,summary.celebrityCount()));
     }
 
     @GetMapping("/public/starcloset/catalog")
