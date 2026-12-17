@@ -40,7 +40,7 @@ These are request ceilings, not dollar estimates or a guarantee about third-part
 - POST /api/starcloset/manual/retailer-discovery: reviewed catalog reuse, then gated Brave search. Admin only.
 
 ## Remaining work
-- Initial admin frontend has AI Control Center and opt-in photo analysis; suggestions can be added as metadata-only items without crops. Existing retailer lookup is separate. Standalone thumbnail storage and approval are implemented, including a gated text-to-image preview; on-demand event research and source-linked metadata review are implemented. Location, description and SEO suggestions remain research references pending event schema extensions.
+- Admin frontend has opt-in photo analysis; the AI Control Center dashboard has been retired; suggestions can be added as metadata-only items without crops. Existing retailer lookup is separate. Standalone thumbnail storage and approval are implemented, including a gated text-to-image preview; on-demand event research and source-linked metadata review are implemented. Location, description and SEO suggestions remain research references pending event schema extensions.
 - Add text ranking only if needed and under the same gate; no autonomous loops.
 - Test provider response contracts and exact model eligibility with operator-approved test keys and no paid overage.
 - Run frontend/backend builds, unit tests, database integration tests (concurrent reservations, restarts, exhausted quotas, rollback), and verify authorization. No live calls, deployment, or database migration have been performed.

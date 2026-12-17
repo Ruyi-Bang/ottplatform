@@ -7,7 +7,7 @@ Paid research and paid testing are independently disabled by default. The paid-r
 ## Operational prerequisites
 
 - Review and apply the updated `docs/sql/starcloset-local-allowance-write-view.sql` and new `docs/sql/starcloset-ai-test-budget.sql` in a nonproduction database before explicitly authorized production changes. Preserve restricted grants; the ledger requires only SELECT/INSERT/UPDATE for the existing application role.
-- Confirm the configuration dashboard write readiness and restart requirements. No changes to actual billing, provider credits or existing usage counters result from this feature.
+- Confirm server-side settings and restart requirements; the dashboard has been retired. No changes to actual billing, provider credits or existing usage counters result from this feature.
 - Test using synthetic fixtures; do not activate external paid calls merely to verify the dashboard.
 
 The $5 limit is a local ceiling on conservative pre-call reservations, not a guaranteed provider-side charge limit, balance or invoice. Actual charges could differ if the independently verified cost assumptions are wrong, provider pricing changes, or other clients use the account. No actual billing integration exists. The global service and free-provider guards remain in force for free requests. Paid requests still require explicit per-request approval and all independent eligibility, account authorization, cost verification and reservation checks.
