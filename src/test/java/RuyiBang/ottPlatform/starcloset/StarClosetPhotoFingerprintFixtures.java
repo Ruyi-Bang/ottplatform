@@ -17,7 +17,8 @@ final class StarClosetPhotoFingerprintFixtures {
         fixture.resizedOrReencodedPhotographsAreOnlyPossibleMatches();
         fixture.differentColorsOrAspectRatiosDoNotMatch();
         fixture.uniformImagesAreNotFlaggedByPerceptualHash();
-        System.out.println("4 photo fingerprint fixtures passed");
+        fixture.reusableReferencePreservesEveryMatchResult();
+        System.out.println("5 photo fingerprint fixtures passed");
     }
     private BufferedImage fixture(int width,int height,boolean different){
         BufferedImage image=new BufferedImage(width,height,BufferedImage.TYPE_INT_RGB);
@@ -49,5 +50,16 @@ final class StarClosetPhotoFingerprintFixtures {
         var x=new BufferedImage(128,192,BufferedImage.TYPE_INT_RGB);
         var y=new BufferedImage(256,384,BufferedImage.TYPE_INT_RGB);
         assertEquals(StarClosetPhotoFingerprint.Match.DIFFERENT,StarClosetPhotoFingerprint.compare(null,x,null,y));
+    }
+    void reusableReferencePreservesEveryMatchResult(){
+        var image=fixture(128,192,false);
+        var same=fixture(256,384,false);
+        var other=fixture(128,192,true);
+        byte[] bytes={1,2,3};
+        var reference=StarClosetPhotoFingerprint.reference(bytes,image);
+        assertEquals(StarClosetPhotoFingerprint.Match.EXACT_BYTES,reference.compare(bytes,null));
+        assertEquals(StarClosetPhotoFingerprint.Match.POSSIBLE_DUPLICATE,reference.compare(new byte[]{4},same));
+        assertEquals(StarClosetPhotoFingerprint.Match.DIFFERENT,reference.compare(null,other));
+        assertEquals(StarClosetPhotoFingerprint.Match.UNAVAILABLE,reference.compare(null,null));
     }
 }

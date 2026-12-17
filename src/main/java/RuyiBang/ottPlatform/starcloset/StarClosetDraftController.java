@@ -37,6 +37,7 @@ public class StarClosetDraftController {
     private final JdbcTemplate jdbc;
     private final StarClosetImageStorage storage;
     private final TransactionTemplate transaction;
+    private final TransactionTemplate readTransaction;
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(StarClosetDraftController.class);
     private final Semaphore slots = IMAGE_SLOTS;
     private static long elapsedMs(long start){return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);}
@@ -45,6 +46,8 @@ public class StarClosetDraftController {
         this.storage=storage;
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(manager);
+        this.readTransaction = new TransactionTemplate(manager);
+        this.readTransaction.setReadOnly(true);
     }
 
     public record DraftSummary(UUID id, String celebrity, String event, LocalDate eventDate,
@@ -282,7 +285,6 @@ public class StarClosetDraftController {
         @NotNull @Size(min=1,max=8) List<@NotNull @Valid ItemSelection> items) {}
 
     private static final int DUPLICATE_SCAN_LIMIT=24;
-    private record DuplicatePreview(UUID eventId,String photoId,byte[] bytes) {}
     public record DuplicatePhotoMatch(UUID eventId,String photoId,String match) {}
     public record DuplicatePhotoReview(String status,int checked,int unavailable,boolean truncated,
         List<DuplicatePhotoMatch> matches) {}
@@ -305,7 +307,11 @@ public class StarClosetDraftController {
                 catch(IOException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Photo is unavailable");}
                 // Do not fetch object-storage-only rows. Count those as unavailable,
                 // and do not promise complete duplicate prevention for an incomplete scan.
-                var previews=jdbc.query("""
+                var reference=StarClosetPhotoFingerprint.reference(input,incoming);
+                // PostgreSQL can fetch rows incrementally only with auto-commit disabled.
+                // Keep the read-only transaction and cursor bounded to this single scan.
+                DuplicatePhotoReview review=readTransaction.execute(status->jdbc.query(connection->{
+                    var statement=connection.prepareStatement("""
                     SELECT event_id,photo_id,preview_bytes FROM (
                         SELECT e.id AS event_id,s.id::text AS photo_id,
                           CASE WHEN octet_length(s.preview_bytes) BETWEEN 1 AND 1048576 THEN s.preview_bytes END AS preview_bytes,
@@ -318,39 +324,47 @@ public class StarClosetDraftController {
                         FROM starcloset_event_draft e JOIN starcloset_event_cover c ON c.event_id=e.id
                         WHERE e.celebrity_id=? AND (c.preview_bytes IS NOT NULL OR c.preview_object_key IS NOT NULL)
                     ) photos ORDER BY event_date DESC,added_at DESC,event_id,photo_id LIMIT ?
-                    """,(rs,n)->new DuplicatePreview(rs.getObject(1,UUID.class),rs.getString(2),rs.getBytes(3)),
-                    celebrityId,celebrityId,DUPLICATE_SCAN_LIMIT+1);
-                boolean truncated=previews.size()>DUPLICATE_SCAN_LIMIT;
-                int checked=0,unavailable=0;
-                var matches=new ArrayList<DuplicatePhotoMatch>();
-                for(var stored:previews.subList(0,Math.min(previews.size(),DUPLICATE_SCAN_LIMIT))){
-                    if(stored.bytes()==null){unavailable++;continue;}
-                    BufferedImage previous=null;
-                    try{
-                        // Inspect dimensions before decoding stored preview bytes.
-                        try(var stream=ImageIO.createImageInputStream(new ByteArrayInputStream(stored.bytes()))){
-                            if(stream==null){unavailable++;continue;}
-                            var readers=ImageIO.getImageReaders(stream);
-                            if(!readers.hasNext()){unavailable++;continue;}
-                            var reader=readers.next();
-                            try{
-                                reader.setInput(stream,true,true);
-                                if(reader.getWidth(0)<16||reader.getHeight(0)<16||
-                                    (long)reader.getWidth(0)*reader.getHeight(0)>16_000_000L){unavailable++;continue;}
-                                previous=reader.read(0);
-                            }finally{reader.dispose();}
-                        }
-                        var result=StarClosetPhotoFingerprint.compare(input,incoming,stored.bytes(),previous);
-                        if(result==StarClosetPhotoFingerprint.Match.UNAVAILABLE){unavailable++;continue;}
-                        checked++;
-                        if(result!=StarClosetPhotoFingerprint.Match.DIFFERENT)
-                            matches.add(new DuplicatePhotoMatch(stored.eventId(),stored.photoId(),result.name()));
-                    }catch(IOException|RuntimeException ex){unavailable++;}
-                    finally{if(previous!=null)previous.flush();}
-                }
-                String status=!matches.isEmpty()?"REVIEW_REQUIRED":truncated||unavailable>0?"INCOMPLETE":"NO_MATCH_IN_SCANNED_PHOTOS";
-                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
-                    new DuplicatePhotoReview(status,checked,unavailable,truncated,List.copyOf(matches)));
+                    """);
+                    statement.setObject(1,celebrityId);
+                    statement.setObject(2,celebrityId);
+                    statement.setInt(3,DUPLICATE_SCAN_LIMIT+1);
+                    statement.setFetchSize(2);
+                    return statement;
+                },rs->{
+                    int checked=0,unavailable=0,scanned=0;
+                    var matches=new ArrayList<DuplicatePhotoMatch>();
+                    while(scanned<DUPLICATE_SCAN_LIMIT&&rs.next()){
+                        scanned++;
+                        byte[] stored=rs.getBytes("preview_bytes");
+                        if(stored==null){unavailable++;continue;}
+                        BufferedImage previous=null;
+                        try{
+                            // Inspect dimensions before decoding stored preview bytes.
+                            try(var stream=ImageIO.createImageInputStream(new ByteArrayInputStream(stored))){
+                                if(stream==null){unavailable++;continue;}
+                                var readers=ImageIO.getImageReaders(stream);
+                                if(!readers.hasNext()){unavailable++;continue;}
+                                var reader=readers.next();
+                                try{
+                                    reader.setInput(stream,true,true);
+                                    if(reader.getWidth(0)<16||reader.getHeight(0)<16||
+                                        (long)reader.getWidth(0)*reader.getHeight(0)>16_000_000L){unavailable++;continue;}
+                                    previous=reader.read(0);
+                                }finally{reader.dispose();}
+                            }
+                            var result=reference.compare(stored,previous);
+                            if(result==StarClosetPhotoFingerprint.Match.UNAVAILABLE){unavailable++;continue;}
+                            checked++;
+                            if(result!=StarClosetPhotoFingerprint.Match.DIFFERENT)
+                                matches.add(new DuplicatePhotoMatch(rs.getObject("event_id",UUID.class),rs.getString("photo_id"),result.name()));
+                        }catch(IOException|RuntimeException ex){unavailable++;}
+                        finally{if(previous!=null)previous.flush();}
+                    }
+                    boolean truncated=scanned==DUPLICATE_SCAN_LIMIT&&rs.next();
+                    String reviewStatus=!matches.isEmpty()?"REVIEW_REQUIRED":truncated||unavailable>0?"INCOMPLETE":"NO_MATCH_IN_SCANNED_PHOTOS";
+                    return new DuplicatePhotoReview(reviewStatus,checked,unavailable,truncated,List.copyOf(matches));
+                }));
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(review);
             }finally{incoming.flush();}
         }finally{slots.release();}
     }

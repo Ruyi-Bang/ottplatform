@@ -21,9 +21,22 @@ final class StarClosetPhotoFingerprint {
         catch(NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}
     }
     static Match compare(byte[] firstBytes,BufferedImage first,byte[] secondBytes,BufferedImage second){
-        String a=exact(firstBytes),b=exact(secondBytes);
-        if(a!=null&&a.equals(b))return Match.EXACT_BYTES;
-        Signature x=signature(first),y=signature(second);
+        return reference(firstBytes,first).compare(secondBytes,second);
+    }
+    /** Compute the uploaded photograph's digest and small signature once per review, not per stored photo. */
+    static Reference reference(byte[] encoded,BufferedImage image){
+        return new Reference(exact(encoded),signature(image));
+    }
+    static final class Reference {
+        private final String digest;
+        private final Signature signature;
+        private Reference(String digest,Signature signature){this.digest=digest;this.signature=signature;}
+        Match compare(byte[] encoded,BufferedImage image){
+            if(digest!=null&&digest.equals(exact(encoded)))return Match.EXACT_BYTES;
+            return compareSignatures(signature,signature(image));
+        }
+    }
+    private static Match compareSignatures(Signature x,Signature y){
         if(x==null||y==null)return Match.UNAVAILABLE;
         // Conservative flags: never classify similar scenes as proven duplicates.
         if(Math.min(x.ratio(),y.ratio())/Math.max(x.ratio(),y.ratio())<0.97 ||
