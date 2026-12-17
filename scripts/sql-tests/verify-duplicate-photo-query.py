@@ -4,7 +4,10 @@ import re
 import subprocess
 
 source=Path("src/main/java/RuyiBang/ottPlatform/starcloset/StarClosetDraftController.java").read_text()
-match=re.search(r'var previews=jdbc\.query\("""(.*?)"""',source,re.S)
+review=source.split('public ResponseEntity<DuplicatePhotoReview> duplicatePhotoReview',1)[1].split('@GetMapping',1)[0]
+match=re.search(r'connection\.prepareStatement\("""(.*?)"""',review,re.S)
+assert 'statement.setFetchSize(2)' in review, 'Duplicate preview cursor must stay bounded'
+assert 'readTransaction.execute' in review, 'Duplicate preview cursor requires a transaction'
 assert match,"Duplicate preview SQL not found"
 query=match.group(1).strip()
 assert query.count("?")==3
