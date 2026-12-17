@@ -25,9 +25,9 @@ public class StarClosetEventResearchState {
     static String revision(Enrichment e){
         try{
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
-            for(String field:new String[]{"research-v1",e.candidateKey(),e.celebrityName(),e.eventName(),
+            for(String field:new String[]{"research-v2",e.candidateKey(),e.celebrityName(),e.eventName(),
                 e.eventDate()==null?"":e.eventDate().toString(),e.eventType(),e.sourceUrl(),e.sourceTitle(),
-                e.imageUrl(),e.photoCreditHint(),e.licenseHint(),e.licenseUrl(),e.rightsStatus()}){
+                e.imageUrl(),e.rightsStatus()}){
                 byte[] bytes=(field==null?"":field).getBytes(StandardCharsets.UTF_8);
                 digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.length).array());
                 digest.update(bytes);

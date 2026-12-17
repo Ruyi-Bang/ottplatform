@@ -93,24 +93,15 @@ public class StarClosetManualController {
     public enum Category { APPAREL, FOOTWEAR, BAGS, JEWELRY, ACCESSORIES }
     public enum MatchType { EXACT, SIMILAR }
 
-    // Empty strings keep the existing NOT NULL database contract without inventing attribution.
-    static String optionalPhotoMetadata(String value){return value==null?"":value.strip();}
-
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
     public record ExtractRequest(
         @NotBlank @Size(max = 150) String celebrity,
         @NotBlank @Size(max = 200) String event,
         @NotNull @PastOrPresent LocalDate eventDate,
         @NotBlank @Size(max = 2048) String sourceUrl,
-        @Size(max = 300) String photoCredit,
-        @Size(max = 1000) String mediaRights,
         boolean mediaPermissionConfirmed,
         @NotNull @Size(min = 1, max = 8) List<@NotNull @Valid ItemSelection> items
-    ) {
-        public ExtractRequest {
-            photoCredit=optionalPhotoMetadata(photoCredit);
-            mediaRights=optionalPhotoMetadata(mediaRights);
-        }
-    }
+    ) {}
 
     // Pixel coordinates in the decoded original image, top-left origin.
     // Select coordinates using the server-generated photo-preview (decoded pixel orientation).
@@ -151,7 +142,7 @@ public class StarClosetManualController {
         String imageBase64, String reviewStatus) {}
 
     public record ExtractResponse(String celebrity, String event, LocalDate eventDate,
-        String sourceUrl, String photoCredit, String mediaRights, int sourceWidth, int sourceHeight,
+        String sourceUrl, int sourceWidth, int sourceHeight,
         List<CroppedItem> items, String status) {}
 
     public record LinkRequest(
@@ -198,7 +189,7 @@ public class StarClosetManualController {
                 output.width(),output.height(),"image/jpeg",Base64.getEncoder().encodeToString(output.bytes()),"DRAFT"));
         }
         return new ExtractResponse(request.celebrity(),request.event(),request.eventDate(),request.sourceUrl(),
-            request.photoCredit(),request.mediaRights(),source.getWidth(),source.getHeight(),List.copyOf(results),"DRAFT");
+            source.getWidth(),source.getHeight(),List.copyOf(results),"DRAFT");
     }
 
     /** Mask is a bounded row-major bitset, MSB first, relative to the exact crop rectangle.

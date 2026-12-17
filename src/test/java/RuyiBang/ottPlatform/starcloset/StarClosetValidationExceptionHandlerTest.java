@@ -30,7 +30,7 @@ class StarClosetValidationExceptionHandlerTest {
         var errors = new BeanPropertyBindingResult(new Object(), "request");
         errors.addError(new FieldError("request", "items[0].itemName", "private-input", false,
             new String[]{"Size"}, null, "size must be between 0 and 150"));
-        errors.addError(new FieldError("request", "photoCredit", " ", false,
+        errors.addError(new FieldError("request", "sourceUrl", " ", false,
             new String[]{"NotBlank"}, null, "must not be blank"));
         var response = new StarClosetValidationExceptionHandler().handleValidation(exception(errors));
 
@@ -39,7 +39,7 @@ class StarClosetValidationExceptionHandlerTest {
         assertNotNull(body);
         String message = (String) body.get("message");
         assertTrue(message.contains("items[0].itemName: size must be between 0 and 150"));
-        assertTrue(message.contains("photoCredit: must not be blank"));
+        assertTrue(message.contains("sourceUrl: must not be blank"));
         assertFalse(body.toString().contains("private-input"));
     }
 

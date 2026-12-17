@@ -50,14 +50,14 @@ public class StarClosetPublishedController {
         @NotNull MatchType matchType,@Size(max=1000) String evidence) {}
 
     public record PublishedItem(UUID id, UUID eventId, String celebrity, String event,
-        LocalDate eventDate, String sourceUrl, String photoCredit, Category category,
+        LocalDate eventDate, String sourceUrl, Category category,
         String itemName, String brand, String color, String description, int imageWidth,
         int imageHeight, String imagePath, String thumbnailPath, String retailerUrl, String matchType, String slug, boolean metadataOnly,
         String displayThumbnailPath,String displayThumbnailKind) {
-        public PublishedItem(UUID id,UUID eventId,String celebrity,String event,LocalDate eventDate,String sourceUrl,String photoCredit,Category category,
+        public PublishedItem(UUID id,UUID eventId,String celebrity,String event,LocalDate eventDate,String sourceUrl,Category category,
             String itemName,String brand,String color,String description,int imageWidth,int imageHeight,String imagePath,String thumbnailPath,
             String retailerUrl,String matchType,String slug,boolean metadataOnly){
-            this(id,eventId,celebrity,event,eventDate,sourceUrl,photoCredit,category,itemName,brand,color,description,imageWidth,imageHeight,
+            this(id,eventId,celebrity,event,eventDate,sourceUrl,category,itemName,brand,color,description,imageWidth,imageHeight,
                 imagePath,thumbnailPath,retailerUrl,matchType,slug,metadataOnly,null,null);
         }
     }
@@ -86,13 +86,13 @@ public class StarClosetPublishedController {
             }
             int changed=jdbc.update("""
                 INSERT INTO starcloset_published_item(id,event_id,celebrity,event_name,event_date,
-                  source_url,photo_credit,category,item_name,brand,color,description,image_width,image_height)
-                SELECT i.id,e.id,e.celebrity,e.event_name,e.event_date,coalesce(s.source_url,e.source_url),coalesce(s.photo_credit,e.photo_credit),
+                  source_url,category,item_name,brand,color,description,image_width,image_height)
+                SELECT i.id,e.id,e.celebrity,e.event_name,e.event_date,coalesce(s.source_url,e.source_url),
                   i.category,i.item_name,i.brand,i.color,?,i.image_width,i.image_height
                 FROM starcloset_item_draft i JOIN starcloset_event_draft e ON e.id=i.event_id
                 LEFT JOIN starcloset_source_photo s ON s.id=i.source_photo_id WHERE i.id=?
                 ON CONFLICT(id) DO UPDATE SET celebrity=EXCLUDED.celebrity,event_name=EXCLUDED.event_name,
-                  event_date=EXCLUDED.event_date,source_url=EXCLUDED.source_url,photo_credit=EXCLUDED.photo_credit,
+                  event_date=EXCLUDED.event_date,source_url=EXCLUDED.source_url,
                   category=EXCLUDED.category,item_name=EXCLUDED.item_name,brand=EXCLUDED.brand,
                   color=EXCLUDED.color,description=EXCLUDED.description,image_width=EXCLUDED.image_width,
                   image_height=EXCLUDED.image_height,published_at=now()
@@ -184,7 +184,7 @@ public class StarClosetPublishedController {
         String revision=jdbc.queryForObject("""
             SELECT md5(coalesce(string_agg(jsonb_build_array(
                 p.id,p.event_id,p.celebrity,p.event_name,p.event_date,p.category,p.item_name,p.brand,
-                p.color,p.description,p.source_url,p.photo_credit,p.image_width,p.image_height,p.published_at,
+                p.color,p.description,p.source_url,p.image_width,p.image_height,p.published_at,
                 i.retailer_url,i.match_type,i.image_object_key,i.thumbnail_object_key,i.metadata_only,
                 m.id,m.display_name,m.normalized_name,m.preferred_cover_event_id,e.created_at,
                 c.public_approved,CASE WHEN c.public_approved THEN c.updated_at END
@@ -492,7 +492,7 @@ public class StarClosetPublishedController {
             return items.stream().map(i->{
                 var a=byId.get(i.id());
                 if(a==null)return i;
-                return new PublishedItem(i.id(),i.eventId(),i.celebrity(),i.event(),i.eventDate(),i.sourceUrl(),i.photoCredit(),i.category(),
+                return new PublishedItem(i.id(),i.eventId(),i.celebrity(),i.event(),i.eventDate(),i.sourceUrl(),i.category(),
                     i.itemName(),i.brand(),i.color(),i.description(),i.imageWidth(),i.imageHeight(),i.imagePath(),i.thumbnailPath(),i.retailerUrl(),
                     i.matchType(),i.slug(),i.metadataOnly(),"/public/starcloset/catalog/"+i.id()+"/display-thumbnail",a.kind());
             }).toList();
@@ -504,7 +504,7 @@ public class StarClosetPublishedController {
         String base="/public/starcloset/catalog/"+id;
         return new PublishedItem(id,rs.getObject("event_id",UUID.class),rs.getString("celebrity"),
             rs.getString("event_name"),rs.getObject("event_date",LocalDate.class),rs.getString("source_url"),
-            rs.getString("photo_credit"),Category.valueOf(rs.getString("category")),rs.getString("item_name"),
+            Category.valueOf(rs.getString("category")),rs.getString("item_name"),
             rs.getString("brand"),rs.getString("color"),rs.getString("description"),rs.getInt("image_width"),
             rs.getInt("image_height"),rs.getBoolean("metadata_only")?null:base+"/image",rs.getBoolean("metadata_only")?null:base+"/thumbnail",safeRetailer(rs.getString("retailer_url")),rs.getString("match_type"),rs.getString("slug"),rs.getBoolean("metadata_only"));
     }

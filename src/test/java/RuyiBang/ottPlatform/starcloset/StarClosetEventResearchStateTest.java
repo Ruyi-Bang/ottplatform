@@ -9,8 +9,7 @@ import static RuyiBang.ottPlatform.starcloset.StarClosetIngestionEnrichmentContr
 class StarClosetEventResearchStateTest {
     private Enrichment source(String event, String title){
         return new Enrichment("a".repeat(64),"Subject",event,LocalDate.of(2025,1,1),"AWARDS",
-            "https://example.com/source",title,"https://example.com/photo.jpg","Credit","License hint",
-            "https://example.com/license","UNVERIFIED","EDITORIAL_REVIEW_REQUIRED",List.of());
+            "https://example.com/source",title,"https://example.com/photo.jpg","UNVERIFIED","EDITORIAL_REVIEW_REQUIRED",List.of());
     }
     @Test void unchangedSourceHasStableRevision(){
         var first=StarClosetEventResearchState.revision(source("Event","Title"));

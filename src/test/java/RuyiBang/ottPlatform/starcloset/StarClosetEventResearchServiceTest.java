@@ -12,7 +12,7 @@ class StarClosetEventResearchServiceTest {
     private final ObjectMapper mapper=new ObjectMapper();
     private static Enrichment original(String event,LocalDate date){
         return new Enrichment("key","Example Person",event,date,"UNCLASSIFIED","https://example.org/event",
-            "Example Person attends an event","","","","","","EDITORIAL_REVIEW_REQUIRED",List.of());
+            "Example Person attends an event","","","EDITORIAL_REVIEW_REQUIRED",List.of());
     }
     @Test void acceptsOnlyQuotesFromSuppliedEvidence()throws Exception{
         var evidence=List.of(new StarClosetEventResearchService.Evidence(1,"Report","https://example.org/report",

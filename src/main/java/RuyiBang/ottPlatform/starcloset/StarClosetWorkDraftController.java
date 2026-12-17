@@ -10,6 +10,9 @@ import org.springframework.web.server.ResponseStatusException;
 import java.security.Principal;
 import java.io.IOException;
 import java.util.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import static org.springframework.http.HttpStatus.*;
 
 /** Private recovery snapshots: no catalog writes, image processing or publication. */
@@ -18,7 +21,17 @@ import static org.springframework.http.HttpStatus.*;
 @PreAuthorize("hasAuthority('ROLE_ADMIN')")
 public class StarClosetWorkDraftController {
     private final JdbcTemplate jdbc;
-    public StarClosetWorkDraftController(JdbcTemplate jdbc){this.jdbc=jdbc;}
+    private final ObjectMapper mapper;
+    public StarClosetWorkDraftController(JdbcTemplate jdbc,ObjectMapper mapper){this.jdbc=jdbc;this.mapper=mapper;}
+    // Older browsers may still send retired metadata. Do not persist or return it.
+    static void removeRetiredMetadata(JsonNode node){
+        if(node instanceof ObjectNode object)object.remove(List.of("photoCredit","mediaRights","photoCreditHint","licenseHint","licenseUrl","photoCredits"));
+        if(node!=null&&node.isContainerNode())node.elements().forEachRemaining(StarClosetWorkDraftController::removeRetiredMetadata);
+    }
+    private String cleanPayload(String payload){
+        try{JsonNode node=mapper.readTree(payload);if(node==null||!node.isObject())throw new ResponseStatusException(BAD_REQUEST,"Invalid draft snapshot");removeRetiredMetadata(node);return mapper.writeValueAsString(node);}
+        catch(com.fasterxml.jackson.core.JsonProcessingException ex){throw new ResponseStatusException(BAD_REQUEST,"Invalid draft snapshot");}
+    }
     record Entry(UUID id,long revision,String kind,String label,String updatedAt){}
     record Snapshot(UUID id,long revision,String kind,String label,String updatedAt,String payload){}
     record Initialize(String kind,String label){}
@@ -39,7 +52,7 @@ public class StarClosetWorkDraftController {
     @GetMapping("/{id}")
     public Snapshot get(Principal p,@PathVariable UUID id){
         var rows=jdbc.query("SELECT revision,kind,label,updated_at,payload FROM starcloset_work_draft WHERE owner=? AND id=?",
-            (r,n)->new Snapshot(id,r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant().toString(),r.getString(5)),owner(p),id);
+            (r,n)->new Snapshot(id,r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant().toString(),cleanPayload(r.getString(5))),owner(p),id);
         if(rows.isEmpty())throw missing(); return rows.getFirst();
     }
     @PutMapping("/{id}/initialize")
@@ -94,7 +107,7 @@ public class StarClosetWorkDraftController {
         var ids=new HashSet<>(req.assets());
         var present=jdbc.query("SELECT id FROM starcloset_work_draft_asset WHERE owner=? AND draft_id=?",(r,n)->r.getObject(1,UUID.class),owner,id);
         if(!present.containsAll(ids))throw new ResponseStatusException(CONFLICT,"Draft photograph upload is incomplete; retry autosave.");
-        jdbc.update("UPDATE starcloset_work_draft SET revision=revision+1,label=?,payload=?,updated_at=now() WHERE owner=? AND id=?",label(req.label()),req.payload(),owner,id);
+        jdbc.update("UPDATE starcloset_work_draft SET revision=revision+1,label=?,payload=?,updated_at=now() WHERE owner=? AND id=?",label(req.label()),cleanPayload(req.payload()),owner,id);
         for(UUID asset:present)if(!ids.contains(asset))jdbc.update("DELETE FROM starcloset_work_draft_asset WHERE owner=? AND draft_id=? AND id=?",owner,id,asset);
         return jdbc.queryForObject("SELECT revision,kind,label,updated_at FROM starcloset_work_draft WHERE owner=? AND id=?",
             (r,n)->new Entry(id,r.getLong(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant().toString()),owner,id);
