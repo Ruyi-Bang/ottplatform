@@ -271,7 +271,7 @@ public class StarClosetDraftController {
         jdbc.update("""
             INSERT INTO starcloset_source_photo(id,event_id,source_url,photo_credit,media_rights,preview_bytes,preview_object_key)
             VALUES (?,?,?,?,?,?,?)
-            """,photoId,eventId,url,credit,rights,jpeg,key);
+            """,photoId,eventId,url,optionalPhotoMetadata(credit),optionalPhotoMetadata(rights),jpeg,key);
     }
 
     public record SavedPhoto(String id,String label,String sourceUrl,String photoCredit,String mediaRights) {}
@@ -440,8 +440,6 @@ public class StarClosetDraftController {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"The saved photo changed. Reopen it before selecting items.");
                 SavedPhoto photo=saved.photo();
                 normalizeSourceUrl(photo.sourceUrl());
-                if(photo.photoCredit()==null||photo.photoCredit().isBlank()||photo.mediaRights()==null||photo.mediaRights().isBlank())
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Complete the source attribution and rights details before using the saved photo.");
                 BufferedImage image=decodeSavedPhoto(saved.bytes());
                 List<PreparedItem> extracted;
                 long processingStart=System.nanoTime();
@@ -745,8 +743,8 @@ public class StarClosetDraftController {
         @NotBlank @Size(max=200) String event,
         @NotNull @PastOrPresent LocalDate eventDate,
         @NotBlank @Size(max=2048) String sourceUrl,
-        @NotBlank @Size(max=300) String photoCredit,
-        @NotBlank @Size(max=1000) String mediaRights,
+        @Size(max=300) String photoCredit,
+        @Size(max=1000) String mediaRights,
         @AssertTrue boolean mediaPermissionConfirmed,UUID celebrityId,EventType eventType) {}
 
     @PatchMapping("/{eventId}")
@@ -757,9 +755,9 @@ public class StarClosetDraftController {
             CelebrityIdentity celebrity=resolveCelebrity(request.celebrityId(),request.celebrity());
             changed(jdbc.update("""
                 UPDATE starcloset_event_draft SET celebrity_id=?,celebrity=?,event_name=?,event_date=?,
-                  source_url=?,photo_credit=?,media_rights=?,event_type=coalesce(?,event_type) WHERE id=?
+                  source_url=?,photo_credit=coalesce(?,photo_credit),media_rights=coalesce(?,media_rights),event_type=coalesce(?,event_type) WHERE id=?
                 """,celebrity.id(),celebrity.name(),request.event().strip(),request.eventDate(),
-                url,request.photoCredit().strip(),request.mediaRights().strip(),request.eventType()==null?null:request.eventType().name(),eventId));
+                url,request.photoCredit()==null?null:request.photoCredit().strip(),request.mediaRights()==null?null:request.mediaRights().strip(),request.eventType()==null?null:request.eventType().name(),eventId));
             // A changed event attribution or rights record requires renewed cover approval.
             jdbc.update("UPDATE starcloset_event_cover SET public_approved=false,updated_at=now() WHERE event_id=?",eventId);
             // Refresh existing published rows only; never publish an unpublished draft.
@@ -908,8 +906,8 @@ public class StarClosetDraftController {
 
     public record ItemPhotoReplacement(
         @NotBlank @Size(max=2048) String sourceUrl,
-        @NotBlank @Size(max=300) String photoCredit,
-        @NotBlank @Size(max=1000) String mediaRights,
+        @Size(max=300) String photoCredit,
+        @Size(max=1000) String mediaRights,
         boolean mediaPermissionConfirmed,
         @NotNull @Valid CropRegion crop,
         boolean publicationRightsConfirmed,
@@ -954,8 +952,6 @@ public class StarClosetDraftController {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"The saved photograph changed. Reload it before recropping.");
                 var photo=saved.photo();
                 String url=normalizeSourceUrl(photo.sourceUrl());
-                if(photo.photoCredit()==null||photo.photoCredit().isBlank()||photo.mediaRights()==null||photo.mediaRights().isBlank())
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"The saved photograph needs attribution and rights details.");
                 boolean published=Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM starcloset_published_item WHERE id=?)",Boolean.class,itemId));
                 if(published&&(!request.publicationRightsConfirmed()||!request.editorialReviewConfirmed()))
@@ -1028,7 +1024,7 @@ public class StarClosetDraftController {
                 String imageKey=storage.store("items",itemId,"image",picture);
                 String thumbKey=storage.store("items",itemId,"thumbnail",thumb);
                 UUID photoId=UUID.randomUUID();
-                storeSourcePhoto(photoId,eventId,url,request.photoCredit().strip(),request.mediaRights().strip(),reusablePhoto);
+                storeSourcePhoto(photoId,eventId,url,optionalPhotoMetadata(request.photoCredit()),optionalPhotoMetadata(request.mediaRights()),reusablePhoto);
                 changed(jdbc.update("""
                     UPDATE starcloset_item_draft SET crop_x=?,crop_y=?,crop_width=?,crop_height=?,
                         image_width=?,image_height=?,image_bytes=?,thumbnail_bytes=?,
@@ -1038,7 +1034,7 @@ public class StarClosetDraftController {
                 if(published)jdbc.update("""
                     UPDATE starcloset_published_item SET image_width=?,image_height=?,source_url=?,photo_credit=?
                     WHERE id=?
-                    """,output.width(),output.height(),url,request.photoCredit().strip(),itemId);
+                    """,output.width(),output.height(),url,optionalPhotoMetadata(request.photoCredit()),itemId);
             });
         } finally { slots.release(); }
     }

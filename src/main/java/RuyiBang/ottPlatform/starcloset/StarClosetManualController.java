@@ -93,16 +93,24 @@ public class StarClosetManualController {
     public enum Category { APPAREL, FOOTWEAR, BAGS, JEWELRY, ACCESSORIES }
     public enum MatchType { EXACT, SIMILAR }
 
+    // Empty strings keep the existing NOT NULL database contract without inventing attribution.
+    static String optionalPhotoMetadata(String value){return value==null?"":value.strip();}
+
     public record ExtractRequest(
         @NotBlank @Size(max = 150) String celebrity,
         @NotBlank @Size(max = 200) String event,
         @NotNull @PastOrPresent LocalDate eventDate,
         @NotBlank @Size(max = 2048) String sourceUrl,
-        @NotBlank @Size(max = 300) String photoCredit,
-        @NotBlank @Size(max = 1000) String mediaRights,
+        @Size(max = 300) String photoCredit,
+        @Size(max = 1000) String mediaRights,
         boolean mediaPermissionConfirmed,
         @NotNull @Size(min = 1, max = 8) List<@NotNull @Valid ItemSelection> items
-    ) {}
+    ) {
+        public ExtractRequest {
+            photoCredit=optionalPhotoMetadata(photoCredit);
+            mediaRights=optionalPhotoMetadata(mediaRights);
+        }
+    }
 
     // Pixel coordinates in the decoded original image, top-left origin.
     // Select coordinates using the server-generated photo-preview (decoded pixel orientation).
