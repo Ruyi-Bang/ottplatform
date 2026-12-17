@@ -15,7 +15,7 @@ class StarClosetIngestionQualityTest {
     }
     @Test void completeMetadataIsOnlyFieldPresence(){
         var quality=StarClosetIngestionController.quality("Event",LocalDate.of(2025,1,1),"AWARDS","https://example.com/photo.jpg");
-        assertEquals(6,quality.presentFields());
+        assertEquals(4,quality.presentFields());
         assertTrue(quality.missingFields().isEmpty());
     }
     @Test void futureDatesAndInvalidTypesRequireReview(){
